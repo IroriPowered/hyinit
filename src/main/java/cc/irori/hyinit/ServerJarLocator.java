@@ -20,13 +20,12 @@ public final class ServerJarLocator {
 
     private static final String DEFAULT_SERVER_JAR = "HytaleServer.jar";
 
-    // Private constructor to prevent instantiation
     private ServerJarLocator() {}
 
     public static Path locate(String[] args) {
         Objects.requireNonNull(args, "args");
 
-        String parsed = LauncherOptions.value(args, LauncherOptions.SERVER_JAR, LauncherOptions.SERVER_JAR_ALIAS);
+        String parsed = LauncherOptions.serverJar(args);
         if (parsed != null && !parsed.isEmpty()) {
             Path jar = Paths.get(parsed);
             if (!Files.isRegularFile(jar)) {
@@ -107,7 +106,8 @@ public final class ServerJarLocator {
                 }
             }
         } catch (IOException e) {
-            throw new IllegalArgumentException("Failed to scan directory for server jar: " + dir, e);
+            throw new ConfigCollector.StartupValidationException("Cannot list " + dir + " to find the server JAR: " + e
+                    + ". Make it readable or pass --server-jar.");
         }
         if (candidates.size() > 1) {
             throw new ConfigCollector.StartupValidationException("Found " + candidates.size() + " server JARs in "

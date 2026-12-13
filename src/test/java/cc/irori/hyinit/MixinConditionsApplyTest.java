@@ -2,6 +2,7 @@ package cc.irori.hyinit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cc.irori.hyinit.mixin.HyinitClassLoader;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.spongepowered.asm.launch.MixinBootstrap;
 import org.spongepowered.asm.mixin.Mixins;
@@ -35,7 +37,6 @@ import org.spongepowered.asm.mixin.transformer.Config;
 class MixinConditionsApplyTest {
 
     private static final String MAIN = "condtest.mixin.main.";
-    private static final String REFUSED = "condtest.mixin.refused.";
     private static final String MIXIN = "Lorg/spongepowered/asm/mixin/Mixin;";
 
     private static Class<?> target;
@@ -56,9 +57,7 @@ class MixinConditionsApplyTest {
         HyinitMixinService.setGameClassLoader(loader);
         Path dir = Path.of("/srv/hytale/earlyplugins").toAbsolutePath();
         Path mainJar = dir.resolve("main.jar");
-        Path refusedJar = dir.resolve("refused.jar");
-        Map<String, Path> configJars =
-                Map.of("condtest-main.mixins.json", mainJar, "condtest-refused.mixins.json", refusedJar);
+        Map<String, Path> configJars = Map.of("condtest-main.mixins.json", mainJar);
         Map<String, byte[]> contents = new HashMap<>();
         for (String config : configJars.keySet()) {
             try (InputStream in = MixinConditionsApplyTest.class.getResourceAsStream("/" + config)) {
@@ -77,16 +76,7 @@ class MixinConditionsApplyTest {
         MixinConditions.prepare(
                 loader,
                 registered,
-                new MixinConditions.Context(
-                        "HytaleServer.jar",
-                        "0.8.0",
-                        Map.of("Ex:Lib", "1.4.0"),
-                        configJars,
-                        Map.of(refusedJar, "Dependency Ex:Gone * missing"),
-                        Map.of(
-                                mainJar,
-                                List.of(new MixinConditions.ChangedTarget(
-                                        MAIN + "MixinChanged", "Hytale changed x.Y.z()V since 0.7.7")))));
+                new MixinConditions.Context("HytaleServer.jar", "0.8.0", Map.of("Ex:Lib", "1.4.0")));
         Main.finishMixinBootstrapping();
         target = Class.forName("condtest.Target", true, loader);
     }
@@ -105,15 +95,6 @@ class MixinConditionsApplyTest {
                     (String) skip.get("condition")));
         }
         return skips;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<String> warnings(String identity) {
-        return ((List<Map<String, Object>>) HyinitDiagnostics.snapshot().get("problems"))
-                .stream()
-                        .map(problem -> (String) problem.get("message"))
-                        .filter(message -> message.contains(identity))
-                        .toList();
     }
 
     private static ClassNode late(String name, boolean mixin, String condition, String range) {
@@ -145,7 +126,7 @@ class MixinConditionsApplyTest {
         String trace = (String)
                 target.getMethod("trace").invoke(target.getConstructor().newInstance());
         assertEquals(
-                Set.of("kept", "pairA", "pairB", "newMember", "libMember", "halfOff"),
+                Set.of("kept", "newMember", "libMember", "halfOff"),
                 Set.of(trace.trim().split(" ")),
                 trace);
         Set<String> fields =
@@ -158,49 +139,7 @@ class MixinConditionsApplyTest {
     void everySkipIsRecordedWithItsKindAndCondition() {
         Set<Skip> expected = Set.of(
                 new Skip(MAIN + "MixinOld", null, null, "main.jar", "condition", "@IfHytale <0.8.0"),
-                new Skip(
-                        MAIN + "MixinDependent",
-                        null,
-                        null,
-                        "main.jar",
-                        "condition",
-                        "@IfMixin " + MAIN + "MixinOld skipped"),
                 new Skip(MAIN + "MixinMutualB", null, null, "main.jar", "condition", "@IfPlugin Ex:Gone"),
-                new Skip(
-                        MAIN + "MixinMutualA",
-                        null,
-                        null,
-                        "main.jar",
-                        "condition",
-                        "@IfMixin " + MAIN + "MixinMutualB skipped"),
-                new Skip(
-                        MAIN + "MixinUnknown",
-                        null,
-                        null,
-                        "main.jar",
-                        "condition",
-                        "@IfMixin condtest.mixin.Nowhere not registered"),
-                new Skip(
-                        MAIN + "MixinChanged",
-                        null,
-                        null,
-                        "main.jar",
-                        "changedTarget",
-                        "HyinitChangedTargets skip: Hytale changed x.Y.z()V since 0.7.7"),
-                new Skip(
-                        REFUSED + "MixinRefused",
-                        null,
-                        null,
-                        "refused.jar",
-                        "requirement",
-                        "Dependency Ex:Gone * missing"),
-                new Skip(
-                        MAIN + "MixinSwitchedOff",
-                        null,
-                        null,
-                        "main.jar",
-                        "configPlugin",
-                        "config plugin condtest.SwitchPlugin"),
                 new Skip(MAIN + "MixinMembers", "cond$oldMember", null, "main.jar", "condition", "@IfHytale <0.8.0"),
                 new Skip(
                         MAIN + "MixinMembers",
@@ -209,21 +148,7 @@ class MixinConditionsApplyTest {
                         "main.jar",
                         "condition",
                         "@UnlessPlugin Ex:Lib"),
-                new Skip(
-                        MAIN + "MixinMembers",
-                        "cond$dependentMember",
-                        null,
-                        "main.jar",
-                        "condition",
-                        "@IfMixin " + MAIN + "MixinOld skipped"),
-                new Skip(MAIN + "MixinMembers", null, "cond$goneField", "main.jar", "condition", "@IfPlugin Ex:Gone"),
-                new Skip(
-                        MAIN + "MixinDangling",
-                        "cond$removedHelper",
-                        null,
-                        "main.jar",
-                        "condition",
-                        "@IfPlugin Ex:Gone"));
+                new Skip(MAIN + "MixinMembers", null, "cond$goneField", "main.jar", "condition", "@IfPlugin Ex:Gone"));
         Set<Skip> listed = skips().stream()
                 .filter(skip -> !skip.mixin().contains("MixinLate"))
                 .collect(Collectors.toSet());
@@ -232,39 +157,77 @@ class MixinConditionsApplyTest {
 
     @Test
     void mixinAppliedFollowsWholeClassSkipsAndConfigPluginRefusalsOfEveryTarget() {
-        for (String applied :
-                List.of("MixinKept", "MixinPairA", "MixinPairB", "MixinMembers", "MixinDangling", "MixinHalfOff")) {
+        for (String applied : List.of("MixinKept", "MixinMembers", "MixinHalfOff")) {
             assertTrue(HyinitDiagnostics.mixinApplied(MAIN + applied), applied);
         }
         assertTrue(HyinitDiagnostics.mixinApplied("condtest/mixin/main/MixinKept"));
-        for (String skipped : List.of("MixinOld", "MixinDependent", "MixinMutualA", "MixinMutualB", "MixinUnknown")) {
+        for (String skipped : List.of("MixinOld", "MixinMutualB")) {
             assertFalse(HyinitDiagnostics.mixinApplied(MAIN + skipped), skipped);
         }
-        assertFalse(HyinitDiagnostics.mixinApplied(MAIN + "MixinChanged"));
         assertFalse(HyinitDiagnostics.mixinApplied(MAIN + "MixinSwitchedOff"));
-        assertFalse(HyinitDiagnostics.mixinApplied(REFUSED + "MixinRefused"));
         assertFalse(HyinitDiagnostics.mixinApplied("condtest.mixin.Nowhere"));
         assertFalse(HyinitDiagnostics.mixinApplied("condtest.Target"));
     }
 
     @Test
-    void anIfMixinNameFromAnotherJarIsIgnoredWithAWarning() {
-        ClassNode node = late("condtest/mixin/main/MixinLateCrossJar", true, null, null);
-        node.visitAnnotation("Lcc/irori/hyinit/api/IfMixin;", false)
+    void aLateMixinWithIfMixinIsSkippedAndStopsStartupNamingItsClass() {
+        ClassNode onMember = late("condtest/mixin/main/MixinLateDependentMember", true, null, null);
+        MethodNode method = new MethodNode(Opcodes.ACC_PRIVATE, "handler", "()V", null, null);
+        method.visitAnnotation("Lcc/irori/hyinit/api/IfMixin;", false)
                 .visitArray("value")
-                .visit(null, REFUSED + "MixinRefused");
-        MixinConditions.apply(node.name, node);
-        assertTrue(keepsTargets(node));
-        List<String> warnings = warnings(MAIN + "MixinLateCrossJar");
-        assertEquals(1, warnings.size(), warnings.toString());
-        assertTrue(warnings.getFirst().contains("same JAR"), warnings.getFirst());
+                .visit(null, MAIN + "MixinKept");
+        onMember.methods.add(method);
+        MixinConditions.apply(onMember.name, onMember);
+        assertFalse(keepsTargets(onMember));
+        assertFalse(HyinitDiagnostics.mixinApplied(MAIN + "MixinLateDependentMember"));
+        ConfigCollector.StartupValidationException stop =
+                assertThrows(ConfigCollector.StartupValidationException.class, MixinConditions::stopOnLateErrors);
+        assertEquals(
+                List.of("Mixin class " + MAIN + "MixinLateDependentMember of main.jar uses @IfMixin, which Hyinit 0.6.0"
+                        + " removed. Decide in IMixinConfigPlugin.shouldApplyMixin with HyinitDiagnostics.mixinApplied"
+                        + " instead. Update or remove main.jar."),
+                stop.problems());
     }
 
     @Test
-    void keptCodeThatUsesARemovedMemberIsReported() {
-        List<String> warnings = warnings("cond$dangling calls cond$removedHelper");
-        assertEquals(1, warnings.size(), warnings.toString());
-        assertTrue(warnings.getFirst().contains(MAIN + "MixinDangling"), warnings.getFirst());
+    void pluginConditionsOnALateMixinSkipItOrItsMembersAndAreRecorded() {
+        ClassNode gone =
+                late("condtest/mixin/main/MixinLatePluginGone", true, "Lcc/irori/hyinit/api/IfPlugin;", "Ex:Gone");
+        MixinConditions.apply(gone.name, gone);
+        assertFalse(keepsTargets(gone));
+        assertFalse(HyinitDiagnostics.mixinApplied(MAIN + "MixinLatePluginGone"));
+
+        ClassNode lib = late("condtest/mixin/main/MixinLatePluginLib", true, null, null);
+        lib.visitAnnotation("Lcc/irori/hyinit/api/IfPlugin;", false).visit("value", "Ex:Lib");
+        FieldNode field = new FieldNode(Opcodes.ACC_PRIVATE, "count", "I", null, null);
+        var unless = field.visitAnnotation("Lcc/irori/hyinit/api/UnlessPlugin$List;", false)
+                .visitArray("value");
+        var entry = unless.visitAnnotation(null, "Lcc/irori/hyinit/api/UnlessPlugin;");
+        entry.visit("value", "Ex:Lib");
+        entry.visit("version", ">=1.0.0");
+        lib.fields.add(field);
+        MixinConditions.apply(lib.name, lib);
+        assertTrue(keepsTargets(lib));
+        assertTrue(lib.fields.isEmpty());
+
+        assertTrue(skips().containsAll(Set.of(
+                new Skip(MAIN + "MixinLatePluginGone", null, null, "main.jar", "condition", "@IfPlugin Ex:Gone"),
+                new Skip(
+                        MAIN + "MixinLatePluginLib",
+                        null,
+                        "count",
+                        "main.jar",
+                        "condition",
+                        "@UnlessPlugin Ex:Lib >=1.0.0"))));
+
+        ClassNode invalid = late("condtest/mixin/main/MixinLatePluginInvalid", true, null, null);
+        var annotation = invalid.visitAnnotation("Lcc/irori/hyinit/api/IfPlugin;", false);
+        annotation.visit("value", "Ex:Lib");
+        annotation.visit("version", "not a range");
+        MixinConditions.apply(invalid.name, invalid);
+        assertFalse(keepsTargets(invalid));
+        assertTrue(skips().contains(new Skip(
+                MAIN + "MixinLatePluginInvalid", null, null, "main.jar", "condition", "@IfPlugin Ex:Lib not a range")));
     }
 
     @Test
@@ -273,10 +236,6 @@ class MixinConditionsApplyTest {
         MixinConditions.apply(skipped.name, skipped);
         assertFalse(keepsTargets(skipped));
         assertFalse(HyinitDiagnostics.mixinApplied(MAIN + "MixinLateOld"));
-
-        ClassNode refused = late("condtest/mixin/refused/MixinLateRefused", true, null, null);
-        MixinConditions.apply(refused.name, refused);
-        assertFalse(keepsTargets(refused));
 
         ClassNode kept = late("condtest/mixin/main/MixinLateKept", true, null, null);
         MethodNode removed = new MethodNode(Opcodes.ACC_PRIVATE, "removed", "()V", null, null);
@@ -291,18 +250,12 @@ class MixinConditionsApplyTest {
         assertTrue(HyinitDiagnostics.mixinApplied(MAIN + "MixinLateKept"));
 
         Set<Skip> lateSkips = skips().stream()
-                .filter(skip -> skip.mixin().contains("MixinLate"))
+                .filter(skip ->
+                        skip.mixin().contains("MixinLate") && skip.condition().startsWith("@IfHytale"))
                 .collect(Collectors.toSet());
         assertEquals(
                 Set.of(
                         new Skip(MAIN + "MixinLateOld", null, null, "main.jar", "condition", "@IfHytale <0.8.0"),
-                        new Skip(
-                                REFUSED + "MixinLateRefused",
-                                null,
-                                null,
-                                "refused.jar",
-                                "requirement",
-                                "Dependency Ex:Gone * missing"),
                         new Skip(MAIN + "MixinLateKept", "removed", null, "main.jar", "condition", "@IfHytale <0.8.0")),
                 lateSkips);
     }

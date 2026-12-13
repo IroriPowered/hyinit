@@ -1,6 +1,7 @@
 package cc.irori.hyinit.mixin;
 
 import cc.irori.hyinit.HyinitLogger;
+import cc.irori.hyinit.LoaderDiagnostics;
 import cc.irori.hyinit.shared.DiagnosticsStore;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -25,7 +26,6 @@ import org.objectweb.asm.tree.MethodNode;
 import org.spongepowered.asm.mixin.FabricUtil;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
-import org.spongepowered.asm.mixin.extensibility.IMixinConfigSource;
 import org.spongepowered.asm.mixin.transformer.Config;
 import org.spongepowered.asm.mixin.transformer.ext.IExtension;
 import org.spongepowered.asm.mixin.transformer.ext.ITargetClassContext;
@@ -40,7 +40,7 @@ public final class MixinOriginExtension implements IExtension {
     private final ThreadLocal<PendingClass> pending = new ThreadLocal<>();
     private volatile boolean configsRecorded;
 
-    private record PendingClass(ITargetClassContext context, Set<String> originalMethods, long start) {}
+    private record PendingClass(ITargetClassContext context, Set<String> originalMethods) {}
 
     public MixinOriginExtension(List<Config> configs) {
         List<IMixinConfig> list = new ArrayList<>(configs.size());
@@ -62,35 +62,22 @@ public final class MixinOriginExtension implements IExtension {
         for (MethodNode method : context.getClassNode().methods) {
             originals.add(method.name + method.desc);
         }
-        pending.set(new PendingClass(context, originals, System.nanoTime()));
+        pending.set(new PendingClass(context, originals));
     }
 
     @Override
     public void postApply(ITargetClassContext context) {
         if (!configsRecorded) {
             configsRecorded = true;
-            DiagnosticsStore.setConfigs(describeConfigs(configs));
+            LoaderDiagnostics.WRITER.setConfigs(describeConfigs(configs));
         }
         ClassNode node = context.getClassNode();
         PendingClass before = pending.get();
         pending.remove();
-        boolean same = before != null && before.context() == context;
-        if (same) {
-            long nanos = System.nanoTime() - before.start();
-            String target = Type.getObjectType(node.name).getClassName();
-            Set<String> sources = new HashSet<>();
-            for (IMixinConfig config : configs) {
-                String source = sourceName(config);
-                if (source != null && config.getTargets().contains(target)) {
-                    sources.add(source);
-                }
-            }
-            DiagnosticsStore.addApplyNanos(sources, nanos);
-        }
-        Set<String> originals = same ? before.originalMethods() : Set.of();
+        Set<String> originals = before != null && before.context() == context ? before.originalMethods() : Set.of();
         Map<String, List<DiagnosticsStore.MethodRecord>> methods = methodRecords(node, originals);
         if (!methods.isEmpty()) {
-            DiagnosticsStore.recordMethods(Type.getObjectType(node.name).getClassName(), methods);
+            LoaderDiagnostics.WRITER.recordMethods(Type.getObjectType(node.name).getClassName(), methods);
         }
     }
 
@@ -183,8 +170,8 @@ public final class MixinOriginExtension implements IExtension {
         String configName = owner == null ? null : owner.getName();
         String source = owner == null ? null : sourceName(owner);
         return new DiagnosticsStore.MethodOrigin[] {
-            DiagnosticsStore.origin(mixin, configName, source, DiagnosticsStore.MERGED),
-            DiagnosticsStore.origin(mixin, configName, source, DiagnosticsStore.CHANGED)
+            LoaderDiagnostics.WRITER.origin(mixin, configName, source, DiagnosticsStore.MERGED),
+            LoaderDiagnostics.WRITER.origin(mixin, configName, source, DiagnosticsStore.CHANGED)
         };
     }
 
@@ -212,12 +199,7 @@ public final class MixinOriginExtension implements IExtension {
     }
 
     static String sourceName(IMixinConfig config) {
-        String modId = FabricUtil.getModId(config, null);
-        if (modId != null) {
-            return modId;
-        }
-        IMixinConfigSource source = config.getSource();
-        return source == null ? null : source.getId();
+        return FabricUtil.getModId(config, null);
     }
 
     static List<Map<String, Object>> describeConfigs(List<IMixinConfig> configs) {

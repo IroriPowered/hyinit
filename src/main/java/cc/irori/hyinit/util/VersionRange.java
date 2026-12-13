@@ -15,24 +15,32 @@ public final class VersionRange {
     }
 
     public boolean matches(Version version) {
+        return matches(version, true);
+    }
+
+    public boolean matchesInOrder(Version version) {
+        return matches(version, false);
+    }
+
+    private boolean matches(Version version, boolean preReleaseRule) {
         if (this == ANY) {
             return true;
         }
         for (List<Bound> bounds : alternatives) {
-            if (matches(bounds, version)) {
+            if (matches(bounds, version, preReleaseRule)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean matches(List<Bound> bounds, Version version) {
+    private static boolean matches(List<Bound> bounds, Version version, boolean preReleaseRule) {
         for (Bound bound : bounds) {
             if (!bound.matches(version)) {
                 return false;
             }
         }
-        if (!version.isPreRelease()) {
+        if (!preReleaseRule || !version.isPreRelease()) {
             return true;
         }
         for (Bound bound : bounds) {

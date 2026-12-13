@@ -4,6 +4,13 @@ on:
     - cron: "0 20 * * 4"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: newest-hytale
+  cancel-in-progress: false
+
 jobs:
   build:
     uses: ./.github/workflows/build.yml

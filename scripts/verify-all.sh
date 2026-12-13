@@ -19,11 +19,14 @@ run() {
         status=1
     fi
 }
-for check in startup capabilities loader-ownership; do
+for check in startup capabilities loader-ownership features; do
     run "$check" "$check"
 done
 run capabilities-early-plugin capabilities --early-plugin
 if [ -n "$assets" ]; then
     run native-reload native-reload --assets "$assets"
+else
+    echo "== native-reload"
+    echo "SKIP native-reload: no assets path given as the fifth argument. The native reload was NOT verified."
 fi
 exit $status

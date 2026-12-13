@@ -6,7 +6,7 @@ import shutil
 import sys
 import zipfile
 
-from verify_common import digest, runner
+from verify_common import EXE, digest, runner
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
         parser.error("--timeout must be positive")
     hyinit, server = args.hyinit_jar.resolve(), args.server_jar.resolve()
     java_home, output = args.java_home.resolve(), args.output_dir.resolve()
-    for path in (hyinit, server, java_home / "bin/java", java_home / "bin/javac"):
+    for path in (hyinit, server, java_home / ("bin/java" + EXE), java_home / ("bin/javac" + EXE)):
         if not path.is_file():
             parser.error("Required file not found: " + str(path))
     output.mkdir(parents=True, exist_ok=False)
@@ -82,7 +82,7 @@ def main():
             code, text = run(command, runtime, runtime / "runtime.log")
             if args.early_plugin:
                 early_start = "[Hyinit] Starting Hyinit from early plugin "
-                using = text.find("Using server jar: ")
+                using = text.find("[Hyinit/INFO] Hyinit ")
                 if text.count(early_start) != 1 or using < 0 or using < text.find(early_start):
                     raise RuntimeError(mode + " did not start Hyinit through the early-plugin route: " + text[-16000:])
                 result.setdefault("earlyStart", {})[mode] = next(

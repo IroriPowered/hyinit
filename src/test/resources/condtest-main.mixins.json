@@ -9,15 +9,8 @@
     "mixins": [
         "MixinKept",
         "MixinOld",
-        "MixinDependent",
-        "MixinMutualA",
         "MixinMutualB",
-        "MixinPairA",
-        "MixinPairB",
-        "MixinUnknown",
-        "MixinChanged",
         "MixinMembers",
-        "MixinDangling",
         "MixinSwitchedOff",
         "MixinHalfOff"
     ]

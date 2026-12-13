@@ -1,90 +1,139 @@
 name: Build
 on: [pull_request, push, workflow_call]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v6
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - name: Setup JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: "25"
           distribution: "temurin"
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
-      - name: Build
-        run: ./gradlew build
-      - name: Check formatting
-        run: git diff --exit-code
-      - name: Resolve Hytale server JAR
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - name: Download Hytale 0.8.1
         id: server
-        run: echo "jar=$(./gradlew -q printHytaleServerJar)" >> "$GITHUB_OUTPUT"
-      - name: Verify runtime behaviour on the pinned Hytale
-        run: bash scripts/verify-all.sh build/libs/Hyinit-*.jar "${{ steps.server.outputs.jar }}" "$JAVA_HOME" "$RUNNER_TEMP"
+        run: |
+          jar="$RUNNER_TEMP/Server-0.8.1.jar"
+          curl -fsSL -o "$jar" "https://maven.hytale.com/release/com/hypixel/hytale/Server/0.8.1/Server-0.8.1.jar"
+          echo "jar=$jar" >> "$GITHUB_OUTPUT"
+      - name: Build and test the shipped JARs
+        run: ./gradlew build --warning-mode fail -PhytaleServerJar="${{ steps.server.outputs.jar }}"
+      - name: Capture build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Artifacts
+          path: |
+            build/libs/Hyinit-*.jar
+            build/libs/hyinit-api-*.jar
+
+  verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - hytale: "0.8.1"
+            repository: release
+            java: "25"
+          - hytale: "0.9.0-pre.1.1"
+            repository: pre-release
+            java: "27"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          java-version: |
+            ${{ matrix.java }}
+            25
+          distribution: "temurin"
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+      - name: Download the shipped JARs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: Artifacts
+          path: build/libs
+      - name: Download Hytale ${{ matrix.hytale }}
+        id: server
+        run: |
+          jar="$RUNNER_TEMP/Server-${{ matrix.hytale }}.jar"
+          curl -fsSL -o "$jar" "https://maven.hytale.com/${{ matrix.repository }}/com/hypixel/hytale/Server/${{ matrix.hytale }}/Server-${{ matrix.hytale }}.jar"
+          echo "jar=$jar" >> "$GITHUB_OUTPUT"
+      - name: Test against Hytale ${{ matrix.hytale }}
+        run: >-
+          ./gradlew test --warning-mode fail -PhytaleServerJar="${{ steps.server.outputs.jar }}"
+          -PjavaToolchain=${{ matrix.java }} -Porg.gradle.java.installations.fromEnv=JAVA_HOME_${{ matrix.java }}_X64
+      - name: Verify the shipped JAR on Hytale ${{ matrix.hytale }}
+        run: bash scripts/verify-all.sh build/libs/Hyinit-*.jar "${{ steps.server.outputs.jar }}" "$JAVA_HOME_${{ matrix.java }}_X64" "$RUNNER_TEMP"
       - name: Capture verification evidence
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Verification-pinned
+          name: Verification-${{ matrix.hytale }}
           path: |
             ${{ runner.temp }}/verify-*
             !${{ runner.temp }}/verify-*/**/*.jar
           if-no-files-found: ignore
-      - name: Capture build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: Artifacts
-          path: build/libs/
 
   newest-hytale:
-    needs: build
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: verify
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         repository: [release, pre-release]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Resolve newest Hytale ${{ matrix.repository }}
         id: server
         run: |
           base="https://maven.hytale.com/${{ matrix.repository }}/com/hypixel/hytale/Server"
           version=$(curl -fsSL "$base/maven-metadata.xml" | sed -n 's:.*<latest>\(.*\)</latest>.*:\1:p')
           test -n "$version"
-          pinned=$(sed -n 's/^hytale = "\(.*\)"$/\1/p' gradle/libs.versions.toml)
-          test -n "$pinned"
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "${{ matrix.repository }}" = release ] && [ "$version" = "$pinned" ]; then
+          if [ "$version" = "0.8.1" ] || [ "$version" = "0.9.0-pre.1.1" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Hytale ${{ matrix.repository }} $version is the pinned version, already verified by the build job" >> "$GITHUB_STEP_SUMMARY"
+            echo "Hytale ${{ matrix.repository }} $version is already verified by the build job" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Testing against Hytale ${{ matrix.repository }} $version" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Setup JDK
         if: steps.server.outputs.skip != 'true'
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
-          java-version: "25"
+          java-version: |
+            27
+            25
           distribution: "temurin"
       - name: Setup Gradle
         if: steps.server.outputs.skip != 'true'
-        uses: gradle/actions/setup-gradle@v6
-      - name: Make Gradle wrapper executable
-        if: steps.server.outputs.skip != 'true'
-        run: chmod +x ./gradlew
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - name: Download build artifacts
         if: steps.server.outputs.skip != 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Artifacts
           path: build/libs
@@ -94,13 +143,35 @@ jobs:
         run: curl -fsSL -o "$RUNNER_TEMP/Server.jar" "${{ steps.server.outputs.base }}/${{ steps.server.outputs.version }}/Server-${{ steps.server.outputs.version }}.jar"
       - name: Verify runtime behaviour on Hytale ${{ steps.server.outputs.version }}
         if: steps.server.outputs.skip != 'true'
-        run: bash scripts/verify-all.sh build/libs/Hyinit-*.jar "$RUNNER_TEMP/Server.jar" "$JAVA_HOME" "$RUNNER_TEMP"
+        run: bash scripts/verify-all.sh build/libs/Hyinit-*.jar "$RUNNER_TEMP/Server.jar" "$JAVA_HOME_27_X64" "$RUNNER_TEMP"
       - name: Compare version ranges with Hytale ${{ steps.server.outputs.version }}
         if: ${{ !cancelled() && steps.download.outcome == 'success' }}
-        run: ./gradlew hytaleParityTest -PhytaleServerJar="$RUNNER_TEMP/Server.jar"
+        run: >-
+          ./gradlew hytaleParityTest -PhytaleServerJar="$RUNNER_TEMP/Server.jar" -PjavaToolchain=27
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_27_X64
+      - name: Compare JVM manifest attributes with Hytale ${{ steps.server.outputs.version }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        run: |
+          python3 - "$RUNNER_TEMP/Server.jar" build/libs/Hyinit-*.jar <<'EOF'
+          import sys, zipfile
+          KEYS = ("Add-Opens", "Add-Exports", "Enable-Native-Access")
+          def attributes(path):
+              text = zipfile.ZipFile(path).read("META-INF/MANIFEST.MF").decode().replace("\r\n", "\n").replace("\n ", "")
+              values = {key: set() for key in KEYS}
+              for line in text.splitlines():
+                  key, _, value = line.partition(":")
+                  if key in values:
+                      values[key].update(value.split())
+              return values
+          server, hyinit = attributes(sys.argv[1]), attributes(sys.argv[2])
+          missing = [key + ": " + " ".join(sorted(server[key] - hyinit[key])) for key in KEYS if server[key] - hyinit[key]]
+          if missing:
+              sys.exit("The server manifest asks for " + "; ".join(missing) + ", which the Hyinit manifest does not."
+                       + " Under java -jar Hyinit.jar only Hyinit's manifest counts. Add it in build.gradle.kts.")
+          EOF
       - name: Capture verification evidence
         if: ${{ failure() && steps.server.outputs.skip != 'true' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Verification-${{ matrix.repository }}-${{ steps.server.outputs.version }}
           path: |

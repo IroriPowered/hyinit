@@ -20,6 +20,7 @@ import java.lang.invoke.MethodType;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
+import java.util.List;
 import javax.annotation.Nonnull;
 
 public final class EarlyLaunchTransformer implements ClassTransformer {
@@ -27,6 +28,25 @@ public final class EarlyLaunchTransformer implements ClassTransformer {
     private static final String LATE_MAIN = "com.hypixel.hytale.LateMain";
     private static final String HYINIT_CLASS_LOADER = "cc.irori.hyinit.mixin.HyinitClassLoader";
     private static final MethodTypeDesc LATE_MAIN_TYPE = MethodTypeDesc.of(CD_void, CD_String.arrayType());
+    public static final String NO_CONSOLE = "[Hyinit] This server has no console to confirm early plugins."
+            + " Add --accept-early-plugins to the start command to accept them.";
+
+    public EarlyLaunchTransformer() {
+        if (System.console() == null
+                && !EarlyPluginLoader.class
+                        .getClassLoader()
+                        .getClass()
+                        .getName()
+                        .equals(HYINIT_CLASS_LOADER)) {
+            String command = System.getProperty("sun.java.command");
+            if (command != null) {
+                List<String> arguments = List.of(command.split(" "));
+                if (!arguments.contains("--accept-early-plugins") && !arguments.contains("--singleplayer")) {
+                    System.err.println(NO_CONSOLE);
+                }
+            }
+        }
+    }
 
     @Override
     public int priority() {

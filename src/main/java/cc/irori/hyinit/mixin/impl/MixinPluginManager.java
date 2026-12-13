@@ -32,7 +32,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(PluginManager.class)
 public abstract class MixinPluginManager {
@@ -49,25 +48,26 @@ public abstract class MixinPluginManager {
     @Final
     private ReentrantReadWriteLock lock;
 
-    @Shadow
-    private PendingLoadJavaPlugin loadPendingJavaPlugin(Path path) {
-        return null;
-    }
-
-    @Redirect(
+    @WrapOperation(
             method = "loadPluginsFromDirectory",
             at =
                     @At(
                             value = "INVOKE",
                             target =
                                     "Lcom/hypixel/hytale/server/core/plugin/PluginManager;loadPendingJavaPlugin(Ljava/nio/file/Path;)Lcom/hypixel/hytale/server/core/plugin/pending/PendingLoadJavaPlugin;"))
-    private PendingLoadJavaPlugin hyinit$safeLoadPendingJavaPlugin(PluginManager self, Path path) {
+    private PendingLoadJavaPlugin hyinit$skipLoadedEarlyPlugin(
+            PluginManager self, Path path, Operation<PendingLoadJavaPlugin> original) {
+        return hyinit$isLoadedEarlyPlugin(path) ? null : original.call(self, path);
+    }
+
+    @Unique
+    private boolean hyinit$isLoadedEarlyPlugin(Path path) {
         try {
             Path source = LoaderUtil.normalizeExistingPath(path);
             SourceMetadata metadata = SourceMetaStore.get(source);
             if (metadata != null && metadata.isEarlyPlugin() && metadata.hasMainClass()) {
                 for (Path loadedPath : this.classLoaders.keySet()) {
-                    if (source.equals(LoaderUtil.normalizeExistingPath(loadedPath))) return null;
+                    if (source.equals(LoaderUtil.normalizeExistingPath(loadedPath))) return true;
                 }
             }
             if (metadata == null) {
@@ -76,42 +76,33 @@ public abstract class MixinPluginManager {
                     HyinitLogger.get()
                             .warn("Skipping " + path + ". It is an identical copy of " + original
                                     + ", which is already loaded as a plugin.");
-                    return null;
+                    return true;
                 }
             }
-            return this.loadPendingJavaPlugin(path);
-        } catch (Exception e) {
-            HyinitLogger.get().error("Failed to load plugin from " + path.getFileName(), e);
-            return null;
+        } catch (IOException | UncheckedIOException ignored) {
         }
+        return false;
     }
 
-    @Redirect(
+    @WrapOperation(
             method = {"loadPluginsInClasspath", "findAndLoadPlugin"},
             at =
                     @At(
                             value = "INVOKE",
                             target = "Ljava/lang/ClassLoader;getResources(Ljava/lang/String;)Ljava/util/Enumeration;"),
             require = 2)
-    private Enumeration<URL> hyinit$redirectManifestResources(ClassLoader instance, String name) throws IOException {
-        // allow server and other classpath plugins through
-        Path hyinitJarPath = LoaderUtil.normalizeExistingPath(UrlUtil.asPath(
-                cc.irori.hyinit.Main.class.getProtectionDomain().getCodeSource().getLocation()));
-
+    private Enumeration<URL> hyinit$redirectManifestResources(
+            ClassLoader instance, String name, Operation<Enumeration<URL>> original) throws IOException {
         List<URL> urls = new ArrayList<>();
         Set<Path> seenJars = new HashSet<>();
         Set<String> seenPluginIds = new HashSet<>();
 
-        List<URL> resources = Collections.list(instance.getResources(name));
+        List<URL> resources = Collections.list(original.call(instance, name));
         resources.sort(Comparator.comparing(URL::toExternalForm));
         for (URL url : resources) {
             URLConnection connection = url.openConnection();
             if (connection instanceof JarURLConnection jarConnection) {
                 Path jarPath = LoaderUtil.normalizeExistingPath(UrlUtil.asPath(jarConnection.getJarFileURL()));
-
-                if (jarPath.equals(hyinitJarPath)) {
-                    continue;
-                }
 
                 if (!seenJars.add(jarPath)) {
                     continue;
@@ -191,9 +182,11 @@ public abstract class MixinPluginManager {
         if (source == null) {
             return original.call(self, identifier, inServerClassPath, urls);
         }
-        if (SourceMetaStore.get(LoaderUtil.normalizeExistingPath(source)).mixinsSkipped()) {
+        SourceMetadata meta = SourceMetaStore.get(LoaderUtil.normalizeExistingPath(source));
+        if (meta != null && meta.mixinsSkipped()) {
             String message = "Mixins of " + identifier
-                    + " were not applied at startup because it was disabled. Restart the server to apply them.";
+                    + " were not applied at startup because it was disabled or Hytale refused it. Restart the server"
+                    + " to apply them.";
             HyinitLogger.warnProblem(message, DiagnosticsStore.fileName(source), null);
         }
         URL url = UrlUtil.asUrl(source);

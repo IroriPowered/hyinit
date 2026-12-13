@@ -1,0 +1,24 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "local.hyinit.features.structure.mixin",
+  "mixins": [
+    "ComparisonTypeMixin",
+    "MatchTypeMixin",
+    "PluginIdentifierAccessor",
+    "PluginIdentifierDynamicMixin",
+    "PseudoExistingMixin",
+    "PseudoMissingMixin",
+    "SemverMixin",
+    "SemverRangeImplementsMixin",
+    "SemverRangeInvoker",
+    "SemverSatisfiesMixin",
+    "SemverUniqueClashMixin",
+    "StringUtilClinitMixin",
+    "StringUtilInnerMixin",
+    "ValidatorAnonymousMixin",
+    "ValidatorMixin"
+  ],
+  "injectors": {"defaultRequire": 1}
+}

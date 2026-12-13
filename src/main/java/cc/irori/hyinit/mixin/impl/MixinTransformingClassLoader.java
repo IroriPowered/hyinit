@@ -3,13 +3,14 @@ package cc.irori.hyinit.mixin.impl;
 import cc.irori.hyinit.mixin.HyinitClassLoader;
 import cc.irori.hyinit.shared.NativeClassDefiner;
 import com.hypixel.hytale.plugin.early.TransformingClassLoader;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.security.ProtectionDomain;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(TransformingClassLoader.class)
 public abstract class MixinTransformingClassLoader extends URLClassLoader implements NativeClassDefiner {
@@ -38,7 +39,7 @@ public abstract class MixinTransformingClassLoader extends URLClassLoader implem
         return transformAndDefine(name, name.replace('.', '/'), bytes, source);
     }
 
-    @Redirect(
+    @WrapOperation(
             method = "transformAndDefine",
             at =
                     @At(
@@ -51,11 +52,12 @@ public abstract class MixinTransformingClassLoader extends URLClassLoader implem
             byte[] bytes,
             int offset,
             int length,
-            ProtectionDomain domain)
+            ProtectionDomain domain,
+            Operation<Class<?>> original)
             throws ClassNotFoundException {
         if (instance.getParent() instanceof HyinitClassLoader classLoader && classLoader.isNativeClassDefiner(this)) {
             return classLoader.defineClassAfterNativeTransform(name, bytes, domain.getCodeSource());
         }
-        return super.defineClass(name, bytes, offset, length, domain);
+        return original.call(instance, name, bytes, offset, length, domain);
     }
 }

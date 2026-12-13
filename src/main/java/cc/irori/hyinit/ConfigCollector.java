@@ -15,8 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.jar.JarFile;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.lang.model.SourceVersion;
@@ -36,21 +36,31 @@ public final class ConfigCollector {
     private static final String CORE_CONSTANTS = "com/hypixel/hytale/server/core/Constants";
     private static final String PLUGIN_MANIFEST = "com/hypixel/hytale/common/plugin/PluginManifest";
     private static final String PLUGIN_MANIFEST_DESC = "L" + PLUGIN_MANIFEST + ";";
-    private static final Pattern LEGACY_DATED_VERSION = Pattern.compile("^\\d{4}\\.\\d{2}\\.\\d{2}-.+");
+    static final String HYINIT_ID = "IroriPowered:Hyinit";
+    private static final String HYXIN_ID = "Build-9:Hyxin";
+    static final String HYINIT_VERSION_KEY = "HyinitVersion";
+    public static final String NEXT_MINOR_STOPS = " The next minor version of Hyinit stops startup on this.";
+    private static final String IGNITE_ID = "vectrix.space:Ignite";
 
-    // Private constructor to prevent instantiation
     private ConfigCollector() {}
 
-    public static Result collectMixinConfigs(ServerConfig config, List<Path> earlyPluginDirs, Path selfJar) {
+    public static Result collectMixinConfigs(
+            ServerConfig config, List<Path> earlyPluginDirs, Path selfJar, String hyinitVersion) {
+        return collectMixinConfigs(config, earlyPluginDirs, selfJar, null, hyinitVersion);
+    }
+
+    public static Result collectMixinConfigs(
+            ServerConfig config, List<Path> earlyPluginDirs, Path selfJar, Path serverJar, String hyinitVersion) {
         Objects.requireNonNull(config, "config");
         Objects.requireNonNull(earlyPluginDirs, "earlyPluginDirs");
+        VersionRange.Version running = VersionRange.Version.parse(hyinitVersion);
 
         Map<String, Boolean> enabledOverrides = config.enabledOverrides();
         List<Problem> warnings = new ArrayList<>();
-        List<Problem> failures = new ArrayList<>();
         Map<String, Path> origins = new LinkedHashMap<>();
         Map<String, byte[]> contents = new HashMap<>();
         Map<String, List<String>> namesByFile = new HashMap<>();
+        Map<String, List<Path>> listedElsewhere = new LinkedHashMap<>();
         Set<Path> jarsWithMainClass = new LinkedHashSet<>();
         Map<Path, Set<String>> sharedPackages = new LinkedHashMap<>();
         Map<Path, Integer> mixinCompatibility = new HashMap<>();
@@ -58,28 +68,57 @@ public final class ConfigCollector {
         Set<Path> mixinsSkipped = new HashSet<>();
         Map<Path, String> skippedJars = new HashMap<>();
         Map<Path, String> pluginIds = new HashMap<>();
-        Map<Path, String> changedTargets = new LinkedHashMap<>();
+        Set<Path> changedTargets = new LinkedHashSet<>();
         Map<Path, String> versions = new HashMap<>();
         Map<Path, JsonObject> manifests = new HashMap<>();
-        Set<Path> jars = new TreeSet<>();
+        Map<Path, Path> discovered = new LinkedHashMap<>();
+        List<String> errors = new ArrayList<>();
 
         for (Path dir : earlyPluginDirs) {
             if (!Files.isDirectory(dir)) {
                 continue;
             }
-            for (Path jar : listJars(dir, failures)) {
+            List<Path> listed;
+            try {
+                listed = listJars(dir, ConfigCollector::isEarlyPluginFile);
+            } catch (IOException e) {
+                errors.add("Cannot read the early-plugin directory " + dir + ": " + e);
+                continue;
+            }
+            for (Path jar : listed) {
                 try {
-                    jars.add(jar.toRealPath());
+                    discovered.putIfAbsent(jar.toRealPath(), jar);
                 } catch (IOException e) {
-                    failures.add(new Problem("Failed to resolve " + jar, jar, e));
+                    warnings.add(new Problem(unreadable(jar, e), jar, e));
                 }
             }
         }
 
+        Set<Path> jars = new TreeSet<>(discovered.keySet());
         Map<String, Path> jarsById = new HashMap<>();
         for (Path jar : jars) {
-            try (JarFile jf = new JarFile(jar.toFile(), false)) {
-                JsonObject root = readManifest(jf);
+            JarFile jf;
+            JsonObject root;
+            try {
+                jf = new JarFile(jar.toFile(), false);
+            } catch (IOException | RuntimeException e) {
+                skipUnreadable(jar, e, warnings, excludedJars, skippedJars);
+                continue;
+            }
+            try (jf) {
+                try {
+                    root = readManifest(jf);
+                } catch (IOException | RuntimeException e) {
+                    warnings.add(new Problem(
+                            "Ignoring the manifest.json of " + jar + ". It cannot be read: "
+                                    + String.valueOf(e).replaceAll("\\s*\\R\\s*", " ")
+                                    + ". Its classes and class transformers still load, without Mixins or a plugin."
+                                    + " Replace or remove " + jar.getFileName() + ".",
+                            jar,
+                            e));
+                    skippedJars.put(jar, "unreadable");
+                    continue;
+                }
                 if (root == null) continue;
 
                 String id = pluginId(root);
@@ -90,7 +129,7 @@ public final class ConfigCollector {
                 if (!version.isEmpty()) {
                     versions.put(jar, version);
                 }
-                if (id.equals(Requirements.HYXIN_ID)) {
+                if (id.equals(HYXIN_ID)) {
                     excludedJars.add(jar);
                     skippedJars.put(jar, "hyxin");
                     warnings.add(new Problem(
@@ -100,7 +139,17 @@ public final class ConfigCollector {
                             null));
                     continue;
                 }
-                if (jar.equals(selfJar) || id.equals(Requirements.HYINIT_ID)) {
+                if (id.equals(IGNITE_ID)) {
+                    excludedJars.add(jar);
+                    skippedJars.put(jar, "ignite");
+                    warnings.add(new Problem(
+                            "Skipping " + jar + ". Ignite cannot run together with Hyinit. Hyinit loads the Mixins that"
+                                    + " a mod lists under Mixins or Hyxin.Configs, so remove Ignite.",
+                            jar,
+                            null));
+                    continue;
+                }
+                if (jar.equals(selfJar) || id.equals(HYINIT_ID)) {
                     excludedJars.add(jar);
                     if (!jar.equals(selfJar)) {
                         skippedJars.put(jar, "hyinit");
@@ -121,8 +170,9 @@ public final class ConfigCollector {
                                     "Skipping " + jar + ". It is an identical copy of " + owner + ".", jar, null));
                             continue;
                         }
-                        throw new StartupValidationException("Duplicate early plugin ID " + id + " in " + owner
-                                + " and " + jar + ". Remove one of the JARs.");
+                        errors.add("Duplicate early plugin ID " + id + " in " + owner + " and " + jar
+                                + ". Remove one of the JARs.");
+                        continue;
                     }
                 }
 
@@ -134,7 +184,9 @@ public final class ConfigCollector {
                     sharedPackages.put(jar, extractSharedPackages(root));
                 } catch (IllegalArgumentException e) {
                     warnings.add(new Problem(
-                            "Ignoring HyinitSharedPackages in " + jar.getFileName() + ": " + e.getMessage(),
+                            "Ignoring HyinitSharedPackages in " + jar.getFileName() + ": " + e.getMessage()
+                                    + ". Valid is an array of Java package names such as [\"com.example.shared\"]."
+                                    + NEXT_MINOR_STOPS,
                             jar,
                             null));
                 }
@@ -149,73 +201,95 @@ public final class ConfigCollector {
                     continue;
                 }
                 manifests.put(jar, root);
+                JsonElement neededValue = root.get(HYINIT_VERSION_KEY);
+                if (neededValue != null) {
+                    String needed = neededValue.isJsonPrimitive() ? neededValue.getAsString() : neededValue.toString();
+                    VersionRange range = null;
+                    try {
+                        range = VersionRange.parse(needed);
+                    } catch (IllegalArgumentException e) {
+                        errors.add(jar + " has an invalid " + HYINIT_VERSION_KEY + " \"" + needed + "\": "
+                                + e.getMessage() + ". Valid is a version range such as \">=0.6.0\".");
+                    }
+                    if (range != null && !range.matchesInOrder(running)) {
+                        errors.add(jar.getFileName() + " needs Hyinit " + needed.trim() + ", but this is Hyinit "
+                                + hyinitVersion + ". Update Hyinit or remove " + jar.getFileName() + ".");
+                        continue;
+                    }
+                }
                 JsonElement changedValue = root.get("HyinitChangedTargets");
                 if (changedValue != null) {
                     String mode = changedValue.isJsonPrimitive() ? changedValue.getAsString() : changedValue.toString();
-                    if (Fingerprints.MODES.contains(mode)) {
-                        changedTargets.put(jar, mode);
-                    } else {
+                    if (!"compare".equals(mode)) {
                         warnings.add(new Problem(
-                                "Ignoring HyinitChangedTargets in " + jar.getFileName() + ". \"" + mode
-                                        + "\" is not compare, warn or skip.",
+                                jar.getFileName() + " sets HyinitChangedTargets to \"" + mode
+                                        + "\", which this Hyinit does not know. It is treated as \"compare\","
+                                        + " the only valid value.",
                                 jar,
                                 null));
                     }
+                    changedTargets.add(jar);
                 }
 
                 try {
                     Integer compatibility = extractMixinCompatibility(root);
                     if (compatibility != null) {
                         if (compatibility > MixinCompatibility.LATEST) {
-                            throw new StartupValidationException(jar + " declares " + MixinCompatibility.MANIFEST_KEY
-                                    + " " + MixinCompatibility.format(compatibility)
-                                    + ", but this Hyinit supports Fabric Mixin "
-                                    + MixinCompatibility.format(MixinCompatibility.LATEST) + ". Update Hyinit.");
+                            errors.add(newerCompatibility(jar, compatibility).getMessage());
+                        } else {
+                            mixinCompatibility.put(jar, compatibility);
                         }
-                        mixinCompatibility.put(jar, compatibility);
                     }
                 } catch (IllegalArgumentException e) {
                     warnings.add(new Problem(
                             "Ignoring " + MixinCompatibility.MANIFEST_KEY + " in " + jar.getFileName() + ": "
-                                    + e.getMessage(),
+                                    + e.getMessage() + ". Valid is a string of the form 0.x.y up to "
+                                    + MixinCompatibility.format(MixinCompatibility.LATEST) + "." + NEXT_MINOR_STOPS,
                             jar,
                             null));
                 }
 
                 List<String> found = extractMixinConfigs(root);
+                String igniteOnly = found.isEmpty() ? igniteOnlyWarning(root, jar) : null;
+                if (igniteOnly != null) {
+                    warnings.add(new Problem(igniteOnly, jar, null));
+                }
 
                 for (String cfg : found) {
                     if (cfg == null) continue;
                     String normalized = normalizeConfigPath(cfg);
                     if (normalized.isEmpty()) continue;
+                    if (normalized.startsWith("_hyinit.")) {
+                        errors.add(jar + " lists Mixin config " + normalized
+                                + ". Config names that start with _hyinit. are reserved for Hyinit. Update or remove "
+                                + jar.getFileName() + ".");
+                        continue;
+                    }
 
                     List<String> sameFile = namesByFile.computeIfAbsent(normalized, k -> new ArrayList<>());
-                    if (sameFile.stream().anyMatch(n -> origins.get(n).equals(jar))) continue;
+                    if (sameFile.stream().anyMatch(n -> jar.equals(origins.get(n)))) continue;
                     byte[] content = JarUtil.bytes(jf, normalized);
-                    String missingMixin = content != null ? findMissingRequiredMixin(jf, content) : null;
+                    if (content == null) {
+                        listedElsewhere
+                                .computeIfAbsent(normalized, k -> new ArrayList<>())
+                                .add(jar);
+                        continue;
+                    }
+                    String missingMixin = findMissingRequiredMixin(jf, content);
                     if (missingMixin != null) {
-                        throw new StartupValidationException("Mixin config " + normalized + " in " + jar
+                        errors.add("Mixin config " + normalized + " in " + jar
                                 + " requires " + missingMixin + ", which is not in that JAR. Update or remove "
                                 + jar.getFileName() + ".");
+                        continue;
                     }
                     if (sameFile.isEmpty()) {
-                        register(normalized, jar, content, origins, contents);
+                        origins.put(normalized, jar);
+                        contents.put(normalized, content);
                         sameFile.add(normalized);
                         continue;
                     }
 
                     Path first = origins.get(normalized);
-                    boolean firstContainsIt = contents.containsKey(normalized);
-                    if (content == null || !firstContainsIt) {
-                        if (content != null) {
-                            register(normalized, jar, content, origins, contents);
-                            warnings.add(new Problem(listedElsewhere(normalized, first, jar), first, null));
-                        } else if (firstContainsIt) {
-                            warnings.add(new Problem(listedElsewhere(normalized, jar, first), jar, null));
-                        }
-                        continue;
-                    }
-
                     String prefix = "Mixin config " + normalized + " in " + jar.getFileName();
                     String blocker = findBlockingConfig(content, sameFile, contents);
                     if (blocker == null) {
@@ -223,33 +297,68 @@ public final class ConfigCollector {
                         for (int i = 2; origins.containsKey(alias); i++) {
                             alias = jar.getFileName() + "!/" + normalized + "#" + i;
                         }
-                        register(alias, jar, content, origins, contents);
+                        origins.put(alias, jar);
+                        contents.put(alias, content);
                         sameFile.add(alias);
                         warnings.add(new Problem(
                                 prefix + " has the same name as the one in " + first.getFileName()
                                         + ". It is applied as " + alias
                                         + ". Give each config a unique name, since parent configs are still looked up by"
-                                        + " name.",
+                                        + " name." + NEXT_MINOR_STOPS,
                                 jar,
                                 null));
                     } else if (Arrays.equals(content, contents.get(blocker))) {
                         warnings.add(new Problem(
                                 prefix + " is identical to the one in "
-                                        + origins.get(blocker).getFileName() + ". It is applied once.",
+                                        + origins.get(blocker).getFileName() + ". It is applied once."
+                                        + NEXT_MINOR_STOPS,
                                 jar,
                                 null));
                     } else {
-                        throw new StartupValidationException("Mixin config " + normalized + " in " + jar
+                        errors.add("Mixin config " + normalized + " in " + jar
                                 + " has the same name as the one in " + origins.get(blocker)
                                 + " and an overlapping mixin package. Give each config a unique name.");
                     }
                 }
-            } catch (StartupValidationException e) {
-                throw e;
             } catch (Exception e) {
-                failures.add(new Problem("Failed to read " + jar, jar, e));
-                skippedJars.put(jar, "unreadable");
+                errors.add(cannotRead(jar, e));
             }
+        }
+        listedElsewhere.forEach((listed, listers) -> {
+            List<String> holders = namesByFile.get(listed);
+            Path supplier = null;
+            if (holders.isEmpty()) {
+                List<Path> lookup = new ArrayList<>();
+                if (serverJar != null) lookup.add(serverJar);
+                jars.stream().filter(jar -> !excludedJars.contains(jar)).forEach(lookup::add);
+                lookup.add(selfJar);
+                for (Path candidate : lookup) {
+                    byte[] content = supplied(candidate, listed);
+                    if (content != null) {
+                        supplier = candidate;
+                        origins.put(listed, listers.getFirst());
+                        contents.put(listed, content);
+                        break;
+                    }
+                }
+            }
+            for (Path lister : listers) {
+                if (holders.isEmpty() && supplier == null) {
+                    errors.add(lister + " lists Mixin config " + listed
+                            + ", which is not in that JAR. Update or remove " + lister.getFileName() + ".");
+                } else {
+                    warnings.add(new Problem(
+                            "Mixin config " + listed + " is listed by " + lister.getFileName()
+                                    + " but is not in that JAR. Using the copy in "
+                                    + (supplier != null ? supplier : origins.get(holders.getFirst())).getFileName()
+                                    + "." + NEXT_MINOR_STOPS,
+                            lister,
+                            null));
+                }
+            }
+        });
+        if (!errors.isEmpty()) {
+            throw new StartupValidationException(errors);
         }
 
         return new Result(
@@ -262,11 +371,50 @@ public final class ConfigCollector {
                 Set.copyOf(mixinsSkipped),
                 Map.copyOf(skippedJars),
                 Map.copyOf(pluginIds),
-                Collections.unmodifiableMap(changedTargets),
+                Collections.unmodifiableSet(changedTargets),
                 Map.copyOf(versions),
                 Map.copyOf(manifests),
                 List.copyOf(warnings),
-                List.copyOf(failures));
+                Collections.unmodifiableMap(discovered));
+    }
+
+    private static byte[] supplied(Path source, String config) {
+        try {
+            if (Files.isDirectory(source)) {
+                Path file = source.resolve(config);
+                return Files.isRegularFile(file) ? Files.readAllBytes(file) : null;
+            }
+            if (!Files.isRegularFile(source)) {
+                return null;
+            }
+            try (JarFile jf = new JarFile(source.toFile(), false)) {
+                return JarUtil.bytes(jf, config);
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String cannotRead(Path jar, Exception e) {
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        return "Cannot read the early plugin " + jar + ": "
+                + String.valueOf(root).replaceAll("\\s*\\R\\s*", " ") + ". Replace or remove " + jar.getFileName()
+                + ".";
+    }
+
+    private static String unreadable(Path jar, Exception e) {
+        return "Skipping " + jar + ". It cannot be read: " + String.valueOf(e).replaceAll("\\s*\\R\\s*", " ")
+                + ". Replace or remove " + jar.getFileName() + ".";
+    }
+
+    private static void skipUnreadable(
+            Path jar, Exception e, List<Problem> warnings, Set<Path> excludedJars, Map<Path, String> skippedJars) {
+        warnings.add(new Problem(unreadable(jar, e), jar, e));
+        excludedJars.add(jar);
+        skippedJars.put(jar, "unreadable");
     }
 
     public static Map<String, String> enabledCorePlugins(
@@ -329,19 +477,25 @@ public final class ConfigCollector {
         Map<Path, JsonObject> manifests = new LinkedHashMap<>();
         for (Path dir : dirs) {
             if (!Files.isDirectory(dir)) continue;
-            for (Path jar : listJars(dir, warnings)) {
+            List<Path> listed;
+            try {
+                listed = listJars(dir, ConfigCollector::isModFile);
+            } catch (IOException e) {
+                warnings.add(new Problem("Failed to list " + dir, null, e));
+                continue;
+            }
+            for (Path jar : listed) {
                 JsonObject manifest;
                 try (JarFile jf = new JarFile(jar.toFile(), false)) {
                     manifest = readManifest(jf);
                     if (manifest == null) continue;
-                    String invalid = invalidManifestField(manifest);
-                    if (invalid != null) {
-                        throw new IOException(invalid + " in manifest.json is not valid");
+                    if (stringField(manifest, "Name").isEmpty()) {
+                        throw new IOException("Name in manifest.json is not valid");
                     }
                 } catch (IOException | RuntimeException e) {
                     warnings.add(new Problem(
                             "Ignoring " + jar.getFileName()
-                                    + " for @IfPlugin and Dependencies. Its manifest.json cannot be read.",
+                                    + " for @IfPlugin and @UnlessPlugin. Its manifest.json cannot be read.",
                             jar,
                             e));
                     continue;
@@ -375,53 +529,6 @@ public final class ConfigCollector {
             String subVersion = stringField(sub, "Version").isEmpty() ? version : stringField(sub, "Version");
             ids.put(subGroup + ":" + name, subVersion.isEmpty() ? null : subVersion);
             addSubPlugins(sub, subGroup, subVersion, ids);
-        }
-    }
-
-    static String invalidManifestField(JsonObject manifest) {
-        if (stringField(manifest, "Name").isEmpty()) return "Name";
-        String version = stringField(manifest, "Version");
-        if (!version.isEmpty()) {
-            try {
-                VersionRange.Version.parse(version);
-            } catch (IllegalArgumentException e) {
-                return "Version " + version;
-            }
-        }
-        String serverVersion = serverVersionText(manifest);
-        if (serverVersion != null && serverVersionRange(serverVersion) == null) {
-            return "ServerVersion " + serverVersion;
-        }
-        for (String key : List.of("Dependencies", "OptionalDependencies", "LoadBefore")) {
-            JsonObject entries = JsonUtil.getObject(manifest, key);
-            if (entries == null) continue;
-            for (Map.Entry<String, JsonElement> entry : entries.entrySet()) {
-                JsonElement value = entry.getValue();
-                if (entry.getKey().split(":", 0).length != 2
-                        || !value.isJsonPrimitive()
-                        || !value.getAsJsonPrimitive().isString()
-                        || range(value.getAsString()) == null) {
-                    return key + " entry " + entry.getKey() + " " + value;
-                }
-            }
-        }
-        return null;
-    }
-
-    static String serverVersionText(JsonObject manifest) {
-        JsonElement value = manifest.get("ServerVersion");
-        return value != null && value.isJsonPrimitive() ? value.getAsString() : null;
-    }
-
-    static VersionRange serverVersionRange(String text) {
-        return LEGACY_DATED_VERSION.matcher(text).matches() ? VersionRange.parse("*") : range(text);
-    }
-
-    static VersionRange range(String text) {
-        try {
-            return VersionRange.parse(text);
-        } catch (IllegalArgumentException e) {
-            return null;
         }
     }
 
@@ -526,17 +633,18 @@ public final class ConfigCollector {
         }
     }
 
-    private static List<Path> listJars(Path dir, List<Problem> failures) {
+    private static List<Path> listJars(Path dir, Predicate<Path> filter) throws IOException {
         try (Stream<Path> s = Files.list(dir)) {
-            return s.filter(Files::isRegularFile)
-                    .filter(p ->
-                            p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar"))
-                    .sorted()
-                    .collect(Collectors.toList());
-        } catch (IOException e) {
-            failures.add(new Problem("Failed to list " + dir, null, e));
-            return List.of();
+            return s.filter(filter).sorted().collect(Collectors.toList());
         }
+    }
+
+    static boolean isEarlyPluginFile(Path file) {
+        return isModFile(file);
+    }
+
+    private static boolean isModFile(Path file) {
+        return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar") && Files.isRegularFile(file);
     }
 
     private static JsonObject readManifest(JarFile jar) throws IOException {
@@ -545,32 +653,6 @@ public final class ConfigCollector {
             throw new IOException("manifest.json is not a JSON object");
         }
         return el == null ? null : el.getAsJsonObject();
-    }
-
-    private static void register(
-            String name, Path jar, byte[] content, Map<String, Path> origins, Map<String, byte[]> contents) {
-        origins.put(name, jar);
-        if (content != null) contents.put(name, content);
-    }
-
-    private static String listedElsewhere(String config, Path listing, Path containing) {
-        return "Mixin config " + config + " is listed by " + listing.getFileName()
-                + " but is not in that JAR; using the copy in " + containing.getFileName() + ".";
-    }
-
-    private static String findBlockingConfig(byte[] content, List<String> sameFile, Map<String, byte[]> contents) {
-        for (String other : sameFile) {
-            if (!hasDistinctPackages(content, contents.get(other))) {
-                return other;
-            }
-        }
-        return null;
-    }
-
-    private static boolean hasDistinctPackages(byte[] first, byte[] second) {
-        String a = readMixinPackage(first);
-        String b = readMixinPackage(second);
-        return a != null && b != null && !a.equals(b) && !a.startsWith(b + ".") && !b.startsWith(a + ".");
     }
 
     private static String findMissingRequiredMixin(JarFile jar, byte[] config) {
@@ -591,6 +673,21 @@ public final class ConfigCollector {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private static String findBlockingConfig(byte[] content, List<String> sameFile, Map<String, byte[]> contents) {
+        for (String other : sameFile) {
+            if (!hasDistinctPackages(content, contents.get(other))) {
+                return other;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasDistinctPackages(byte[] first, byte[] second) {
+        String a = readMixinPackage(first);
+        String b = readMixinPackage(second);
+        return a != null && b != null && !a.equals(b) && !a.startsWith(b + ".") && !b.startsWith(a + ".");
     }
 
     private static String readMixinPackage(byte[] config) {
@@ -650,6 +747,12 @@ public final class ConfigCollector {
         return Set.copyOf(packages);
     }
 
+    private static StartupValidationException newerCompatibility(Path jar, int compatibility) {
+        return new StartupValidationException(jar + " declares " + MixinCompatibility.MANIFEST_KEY + " "
+                + MixinCompatibility.format(compatibility) + ", but this Hyinit supports Fabric Mixin "
+                + MixinCompatibility.format(MixinCompatibility.LATEST) + ". Update Hyinit.");
+    }
+
     private static Integer extractMixinCompatibility(JsonObject root) {
         JsonElement value = root.get(MixinCompatibility.MANIFEST_KEY);
         if (value == null) return null;
@@ -660,7 +763,7 @@ public final class ConfigCollector {
         return MixinCompatibility.parse(value.getAsString());
     }
 
-    private static List<String> extractMixinConfigs(JsonObject root) {
+    static List<String> extractMixinConfigs(JsonObject root) {
         if (root.has("Mixins")) {
             return readStringOrStringArray(root.get("Mixins"));
         }
@@ -674,16 +777,45 @@ public final class ConfigCollector {
         return List.of();
     }
 
-    private static String normalizeConfigPath(String raw) {
+    static String igniteOnlyWarning(JsonObject root, Path jar) {
+        JsonObject ignite = JsonUtil.getObject(root, "Ignite");
+        if (ignite == null || readStringOrStringArray(ignite.get("Mixins")).isEmpty()) {
+            return null;
+        }
+        String wideners = readStringOrStringArray(ignite.get("Wideners")).isEmpty()
+                ? ""
+                : " Hyinit does not support its access wideners either.";
+        return "The Mixins of " + jar.getFileName() + " are not applied. It lists them only under Ignite.Mixins, and"
+                + " Hyinit reads Mixins or Hyxin.Configs. The author can add \"Mixins\": [...] next to Ignite to support"
+                + " both loaders." + wideners;
+    }
+
+    static String normalizeConfigPath(String raw) {
         if (raw == null) return "";
         String s = raw.trim();
         while (s.startsWith("/")) s = s.substring(1);
         return s;
     }
 
-    static final class StartupValidationException extends IllegalStateException {
-        StartupValidationException(String message) {
-            super(message);
+    public static final class StartupValidationException extends IllegalStateException {
+        private final List<String> problems;
+
+        public StartupValidationException(String message) {
+            this(message, null);
+        }
+
+        public StartupValidationException(String message, Throwable cause) {
+            super(message, cause);
+            problems = List.of(message);
+        }
+
+        public StartupValidationException(List<String> problems) {
+            super(String.join(System.lineSeparator(), problems));
+            this.problems = List.copyOf(problems);
+        }
+
+        public List<String> problems() {
+            return problems;
         }
     }
 
@@ -697,11 +829,52 @@ public final class ConfigCollector {
             Set<Path> mixinsSkipped,
             Map<Path, String> skippedJars,
             Map<Path, String> pluginIds,
-            Map<Path, String> changedTargets,
+            Set<Path> changedTargets,
             Map<Path, String> versions,
             Map<Path, JsonObject> manifests,
             List<Problem> warnings,
-            List<Problem> failures) {}
+            Map<Path, Path> discovered) {
+
+        Result withRefused(Set<Path> refused) {
+            if (refused.isEmpty()) {
+                return this;
+            }
+            Map<String, Path> keptOrigins = new LinkedHashMap<>();
+            Map<String, byte[]> keptContents = new HashMap<>();
+            Set<Path> skipped = new HashSet<>(mixinsSkipped);
+            origins.forEach((config, jar) -> {
+                if (refused.contains(jar)) {
+                    skipped.add(jar);
+                } else {
+                    keptOrigins.put(config, jar);
+                    keptContents.put(config, contents.get(config));
+                }
+            });
+            Map<Path, String> states = new HashMap<>(skippedJars);
+            Set<Path> compared = new LinkedHashSet<>(changedTargets);
+            Map<Path, JsonObject> loaded = new HashMap<>(manifests);
+            for (Path jar : refused) {
+                states.put(jar, "refused");
+                compared.remove(jar);
+                loaded.remove(jar);
+            }
+            return new Result(
+                    Collections.unmodifiableMap(keptOrigins),
+                    Collections.unmodifiableMap(keptContents),
+                    jarsWithMainClass,
+                    sharedPackages,
+                    mixinCompatibility,
+                    excludedJars,
+                    Set.copyOf(skipped),
+                    Map.copyOf(states),
+                    pluginIds,
+                    Collections.unmodifiableSet(compared),
+                    versions,
+                    Map.copyOf(loaded),
+                    warnings,
+                    discovered);
+        }
+    }
 
     public record Problem(String message, Path jar, Throwable cause) {}
 

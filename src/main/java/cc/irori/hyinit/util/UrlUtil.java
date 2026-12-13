@@ -27,7 +27,6 @@ public final class UrlUtil {
 
     public static final Path LOADER_CODE_SOURCE = getCodeSource(UrlUtil.class);
 
-    // Private constructor to prevent instantiation
     private UrlUtil() {}
 
     public static Path getCodeSource(URL url, String localPath) throws UrlConversionException {

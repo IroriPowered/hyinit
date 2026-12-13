@@ -4,7 +4,9 @@
 
 ## Releases
 
-From 0.5.0 on, each [release](https://github.com/IroriPowered/hyinit/releases) has two files. `Hyinit-<version>.jar` is the launcher for servers. `hyinit-api-<version>.jar` holds only the condition annotations, for plugin builds that do not want the whole launcher on the compile classpath. `./gradlew build` writes both to `build/libs`.
+Each [release](https://github.com/IroriPowered/hyinit/releases) has two files: `Hyinit-<version>.jar` for servers, and `hyinit-api-<version>.jar` with only the `cc.irori.hyinit.api` annotations for plugin compile classpaths. `./gradlew build` writes both to `build/libs`. The release notes list what changed since the previous release.
+
+Both files and their `SHA256SUMS.txt` come from the CI run of the release tag: pushing a version tag builds and verifies that commit, and the release workflow attaches exactly the files that run tested to a draft release. To check a download, run `sha256sum -c SHA256SUMS.txt --ignore-missing` next to it.
 
 ## Licence
 

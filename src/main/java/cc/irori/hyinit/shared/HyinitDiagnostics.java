@@ -9,7 +9,7 @@ import java.util.Map;
 
 public final class HyinitDiagnostics {
 
-    static final int API_VERSION = 2;
+    static final int API_VERSION = 3;
 
     private HyinitDiagnostics() {}
 
@@ -44,12 +44,22 @@ public final class HyinitDiagnostics {
         }
     }
 
-    public static Map<String, List<Map<String, String>>> mixinsFor(String className) {
-        Map<String, List<DiagnosticsStore.MethodRecord>> methods = lookup(className);
-        if (methods == null) {
-            return Map.of();
+    public static String comparedBaseline(String pluginId) {
+        try {
+            return pluginId == null ? null : DiagnosticsStore.comparedBaseline(pluginId);
+        } catch (RuntimeException e) {
+            return null;
         }
-        return toMaps(methods);
+    }
+
+    public static Map<String, List<Map<String, String>>> changedMixins(String pluginId) {
+        try {
+            return pluginId == null ? Map.of() : DiagnosticsStore.changedMixins(pluginId);
+        } catch (RuntimeException e) {
+            DiagnosticsStore.addProblem(
+                    DiagnosticsStore.ERROR, "Could not list the changed Mixins of " + pluginId, null, e);
+            return null;
+        }
     }
 
     public static List<Map<String, String>> mixinsFor(String className, String methodName) {

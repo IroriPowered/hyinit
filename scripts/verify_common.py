@@ -2,6 +2,7 @@ import hashlib
 import os
 import subprocess
 
+EXE = ".exe" if os.name == "nt" else ""
 ENV = {key: value for key, value in os.environ.items()
        if key not in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH")}
 

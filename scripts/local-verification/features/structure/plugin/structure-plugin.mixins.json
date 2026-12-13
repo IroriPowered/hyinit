@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "local.hyinit.structure.plugin.mixin",
+  "plugin": "local.hyinit.structure.plugin.StructureConfigPlugin",
+  "refmap": "structure-missing.refmap.json",
+  "mixins": ["SkippedMixin"],
+  "injectors": {"defaultRequire": 1}
+}

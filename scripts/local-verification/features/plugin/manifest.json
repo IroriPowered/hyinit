@@ -1,0 +1,9 @@
+{
+  "Group": "LocalVerification",
+  "Name": "FeaturesPlugin",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.featuresplugin"],
+  "Main": "local.hyinit.featuresplugin.FeaturesPlugin",
+  "HyinitSharedPackages": ["local.hyinit.featuresplugin.shared"],
+  "Mixins": ["features-plugin.mixins.json"]
+}

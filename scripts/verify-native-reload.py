@@ -1,5 +1,4 @@
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,12 +11,17 @@ from verify_common import ENV, digest
 
 def main():
     parser = argparse.ArgumentParser(description="Reload combined and split plugins through the real Hyinit launcher and Hytale PluginManager")
-    for name in ("hyinit-jar", "server-jar", "assets", "java-home", "output-dir"):
+    for name in ("hyinit-jar", "server-jar", "java-home", "output-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--assets", type=Path)
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--port", type=int, default=19363)
     parser.add_argument("--timeout", type=int, default=300)
     args = parser.parse_args()
+    if args.assets is None or not args.assets.exists():
+        print("=" * 72 + "\nSKIP verify-native-reload: no game assets given (--assets <Assets.zip or directory>)."
+              " The native reload of combined and split plugins was NOT verified.\n" + "=" * 72, flush=True)
+        return 0
     hyinit, server, assets, java_home, output = [path.resolve() for path in (args.hyinit_jar, args.server_jar, args.assets, args.java_home, args.output_dir)]
     output.mkdir(parents=True, exist_ok=False)
     result = {"status": "running", "hyinitSha256": digest(hyinit), "serverSha256": digest(server)}
@@ -76,11 +80,14 @@ def main():
                    "--assets=" + str(assets), "--auth-mode=offline", "--bind=127.0.0.1:" + str(args.port),
                    "--prefab-cache=" + str(runtime / "prefab-cache"), "--disable-cpb-build", "--disable-file-watcher"]
         log_path = runtime / "server.log"
-        lock = args.lock.open("a") if args.lock else None
+        lock = None
         try:
             started = time.time()
-            if lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            while args.lock and lock is None:
+                try:
+                    lock = os.open(args.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                except FileExistsError:
+                    time.sleep(1)
             result["lockWaitSeconds"] = round(time.time() - started, 1)
             with log_path.open("wb") as log:
                 try:
@@ -89,9 +96,9 @@ def main():
                 except subprocess.TimeoutExpired:
                     code = "timeout"
         finally:
-            if lock:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                lock.close()
+            if lock is not None:
+                os.close(lock)
+                os.unlink(args.lock)
         result["exitCode"] = code
         receipt = runtime / "reload-result.json"
         probe = json.loads(receipt.read_text()) if receipt.is_file() else None

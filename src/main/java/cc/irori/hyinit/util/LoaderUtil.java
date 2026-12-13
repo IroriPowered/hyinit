@@ -28,7 +28,6 @@ public final class LoaderUtil {
 
     private static final ConcurrentMap<Path, Path> pathNormalizationCache = new ConcurrentHashMap<>();
 
-    // Private constructor to prevent instantiation
     private LoaderUtil() {}
 
     public static String getClassFileName(String className) {

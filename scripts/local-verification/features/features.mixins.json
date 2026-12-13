@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "local.hyinit.features.mixin",
+  "mixins": ["MixinMain"],
+  "injectors": {"defaultRequire": 1}
+}

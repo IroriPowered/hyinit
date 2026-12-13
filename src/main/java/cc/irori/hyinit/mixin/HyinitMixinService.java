@@ -18,6 +18,7 @@
  */
 package cc.irori.hyinit.mixin;
 
+import cc.irori.hyinit.ConfigCollector;
 import cc.irori.hyinit.Main;
 import cc.irori.hyinit.util.UrlUtil;
 import java.io.ByteArrayInputStream;
@@ -58,10 +59,6 @@ public class HyinitMixinService extends MixinServiceAbstract
 
     public static IMixinTransformer getTransformer() {
         return transformer;
-    }
-
-    public byte[] getClassBytes(String name, String transformedName) throws IOException {
-        return gameClassLoader.getClassByteArray(name, true);
     }
 
     public byte[] getClassBytes(String name, boolean runTransformers) throws ClassNotFoundException, IOException {
@@ -132,13 +129,17 @@ public class HyinitMixinService extends MixinServiceAbstract
     }
 
     @Override
-    @Deprecated
     public void wire(MixinEnvironment.Phase phase, IConsumer<MixinEnvironment.Phase> consumer) {
         super.wire(phase, consumer);
         phaseConsumer = consumer;
     }
 
     public static void gotoPhase(MixinEnvironment.Phase phase) {
+        if (phaseConsumer == null) {
+            throw new ConfigCollector.StartupValidationException(
+                    "Mixin did not pass Hyinit its phase switch through wire(), so Hyinit cannot start it."
+                            + " The bundled Mixin version is not supported. Update Hyinit.");
+        }
         phaseConsumer.accept(phase);
     }
 
@@ -199,7 +200,12 @@ public class HyinitMixinService extends MixinServiceAbstract
         if (config != null) {
             return new ByteArrayInputStream(config);
         }
-        return gameClassLoader.getResourceAsStream(name);
+        ClassLoader own = HyinitMixinService.class.getClassLoader();
+        if (name.startsWith("_hyinit.")) {
+            return own.getResourceAsStream(name);
+        }
+        InputStream resource = gameClassLoader.getResourceAsStream(name);
+        return resource != null ? resource : own.getResourceAsStream(name);
     }
 
     public void registerInvalidClass(String className) {}

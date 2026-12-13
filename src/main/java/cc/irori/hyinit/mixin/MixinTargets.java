@@ -102,8 +102,9 @@ public final class MixinTargets {
                 }
                 String kind = simpleName(annotation.desc);
                 Site site = site(annotation);
+                List<ITargetSelector> parsed = parse(selectors);
                 for (MethodNode target : targetMethods) {
-                    if (matches(selectors, target)) {
+                    if (matches(parsed, target)) {
                         touches.add(new Touch(kind, target, site));
                     }
                 }
@@ -175,14 +176,22 @@ public final class MixinTargets {
         return name == null ? null : TargetSelector.parseName(name.name, null);
     }
 
-    private static boolean matches(List<String> selectors, MethodNode target) {
+    private static List<ITargetSelector> parse(List<String> selectors) {
+        List<ITargetSelector> parsed = new ArrayList<>(selectors.size());
         for (String selector : selectors) {
-            if (selector.startsWith("@")) {
-                continue;
+            if (!selector.startsWith("@")) {
+                ITargetSelector target = TargetSelector.parse(selector, null);
+                if (!(target instanceof InvalidSelector)) {
+                    parsed.add(target);
+                }
             }
-            ITargetSelector parsed = TargetSelector.parse(selector, null);
-            if (!(parsed instanceof InvalidSelector)
-                    && parsed.match(ElementNode.of(null, target)).isMatch()) {
+        }
+        return parsed;
+    }
+
+    private static boolean matches(List<ITargetSelector> selectors, MethodNode target) {
+        for (ITargetSelector selector : selectors) {
+            if (selector.match(ElementNode.of(null, target)).isMatch()) {
                 return true;
             }
         }

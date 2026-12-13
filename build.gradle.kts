@@ -13,10 +13,12 @@ version = projectVersion
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(25))
+        languageVersion.set(JavaLanguageVersion.of((findProperty("javaToolchain") as String?)?.toInt() ?: 25))
     }
-    sourceCompatibility = JavaVersion.VERSION_25
-    targetCompatibility = JavaVersion.VERSION_25
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(25)
 }
 
 val api: SourceSet = sourceSets.create("api")
@@ -29,11 +31,21 @@ spotless {
 
 repositories {
     mavenCentral()
-    maven("https://maven.hytale.com/release")
-    maven("https://maven.hytale.com/pre-release")
+    maven("https://maven.hytale.com/release") {
+        content {
+            includeGroup("com.hypixel.hytale")
+        }
+    }
 }
 
 val localHytaleServerJar = (findProperty("hytaleServerJar") as String?)?.trim().orEmpty()
+
+dependencyLocking {
+    lockAllConfigurations()
+    if (localHytaleServerJar.isNotEmpty()) {
+        ignoredDependencies.add("com.hypixel.hytale:Server")
+    }
+}
 
 dependencies {
     if (localHytaleServerJar.isNotEmpty()) {
@@ -113,38 +125,20 @@ tasks {
         }
     }
 
-    val sharedJvmTests = listOf(
-        "cc.irori.hyinit.CallCheckTest",
-        "cc.irori.hyinit.CorePluginIdsTest",
-        "cc.irori.hyinit.FingerprintsTest",
-        "cc.irori.hyinit.RequirementsTest",
-        "cc.irori.hyinit.SharedPackagesTest",
-        "cc.irori.hyinit.mixin.MixinConflictCheckTest",
-        "cc.irori.hyinit.mixin.OptionalPatchCheckTest")
-
-    val isolatedTest = register<Test>("isolatedTest") {
-        testClassesDirs = sourceSets.test.get().output.classesDirs
-        classpath = sourceSets.test.get().runtimeClasspath.minus(hytaleServerJar)
+    test {
+        dependsOn(hytaleParityTest)
+        classpath = classpath.minus(hytaleServerJar)
         filter {
             excludeTestsMatching("cc.irori.hyinit.util.VersionRangeTest")
-            sharedJvmTests.forEach(::excludeTestsMatching)
         }
         useJUnitPlatform()
         forkEvery = 1
+        jvmArgs("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED")
         systemProperty("hyinit.projectVersion", projectVersion)
         val fabricMixin = libs.versions.mixin.get()
         systemProperty("hyinit.fabricMixinVersion", fabricMixin.substringBefore("+"))
         systemProperty("hyinit.mixinVersion", fabricMixin.substringAfter("+mixin."))
         systemProperty("hyinit.mixinExtrasVersion", libs.versions.mixinextras.get())
-    }
-
-    test {
-        dependsOn(hytaleParityTest, isolatedTest)
-        classpath = classpath.minus(hytaleServerJar)
-        filter {
-            sharedJvmTests.forEach(::includeTestsMatching)
-        }
-        useJUnitPlatform()
     }
 
     shadowJar {
@@ -166,7 +160,9 @@ tasks {
             "org/spongepowered/asm/launch/platform/container/ContainerHandleModLauncher*.class",
             "META-INF/maven/**",
             "META-INF/proguard/**",
-            "fabric.mod.json")
+            "fabric.mod.json",
+            "LICENSE.txt",
+            "LICENSE_MixinExtras")
         minimize {
             exclude(dependency("net.fabricmc:.*:.*"))
             exclude(dependency("io.github.llamalad7:.*:.*"))
@@ -179,6 +175,7 @@ tasks {
         from("licenses") {
             into("META-INF/hyinit/licenses")
         }
+        addMultiReleaseAttribute.set(false)
     }
 
     register<Jar>("apiJar") {
@@ -194,8 +191,14 @@ tasks {
     }
 
     jar {
+        enabled = false
+        archiveClassifier.set("disabled")
         manifest {
-            attributes("Main-Class" to "cc.irori.hyinit.Main", "Enable-Native-Access" to "ALL-UNNAMED")
+            attributes(
+                "Main-Class" to "cc.irori.hyinit.Main",
+                "Add-Opens" to "java.base/jdk.internal.loader java.base/java.util",
+                "Enable-Native-Access" to "ALL-UNNAMED",
+            )
         }
     }
 

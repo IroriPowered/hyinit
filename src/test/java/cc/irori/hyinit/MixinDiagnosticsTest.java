@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cc.irori.hyinit.mixin.HyinitClassLoader;
@@ -182,7 +181,8 @@ class MixinDiagnosticsTest {
 
     @Test
     void handlersAndUniqueMethodsAreMerged() {
-        Map<String, List<Map<String, String>>> methods = HyinitDiagnostics.mixinsFor(TARGET);
+        Map<String, List<Map<String, String>>> methods =
+                HyinitDiagnostics.methodMap().get(TARGET);
         for (String name : List.of("diag$value", "diag$unique", "diag$greet", "diag$wrap")) {
             Set<Map<String, String>> found = methods.entrySet().stream()
                     .filter(method ->
@@ -202,7 +202,8 @@ class MixinDiagnosticsTest {
 
     @Test
     void skippedInjectorLeavesItsMergedHandlerButChangesNothing() {
-        Map<String, List<Map<String, String>>> methods = HyinitDiagnostics.mixinsFor("diagtest.Broken");
+        Map<String, List<Map<String, String>>> methods =
+                HyinitDiagnostics.methodMap().get("diagtest.Broken");
         assertEquals(List.of(), HyinitDiagnostics.mixinsFor("diagtest.Broken", "value"));
         assertEquals(1, methods.size(), methods.toString());
         Map.Entry<String, List<Map<String, String>>> handler =
@@ -313,17 +314,12 @@ class MixinDiagnosticsTest {
     }
 
     @Test
-    void countersCoverTransformedClassesAndTheApplyTimeOfEachJar() {
+    void countersCoverTransformedClasses() {
         Map<String, Object> snapshot = HyinitDiagnostics.snapshot();
         assertTrue((Long) snapshot.get("classesTransformed") >= 3, snapshot.toString());
         assertTrue((Long) snapshot.get("transformNanos") > 0, snapshot.toString());
         assertEquals(2L, snapshot.get("mixinTargetClasses"));
-        @SuppressWarnings("unchecked")
-        Map<String, Long> bySource = (Map<String, Long>) snapshot.get("applyNanosBySource");
-        assertTrue(bySource.get("alpha.jar") > 0 && bySource.get("beta.jar") > 0, bySource.toString());
-        assertFalse(bySource.containsKey("epsilon.jar"), bySource.toString());
-        long applied = bySource.values().stream().mapToLong(Long::longValue).sum();
-        assertTrue(applied <= (Long) snapshot.get("transformNanos"), snapshot.toString());
-        assertThrows(UnsupportedOperationException.class, () -> bySource.put("x.jar", 1L));
+        assertFalse(
+                snapshot.containsKey("applyNanosBySource"), snapshot.keySet().toString());
     }
 }

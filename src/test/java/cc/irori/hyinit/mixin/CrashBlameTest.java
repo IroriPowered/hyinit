@@ -3,6 +3,7 @@ package cc.irori.hyinit.mixin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import cc.irori.hyinit.LoaderDiagnostics;
 import cc.irori.hyinit.shared.DiagnosticsStore;
 import java.util.List;
 import java.util.Map;
@@ -22,12 +23,12 @@ class CrashBlameTest {
                 descriptor,
                 firstLine,
                 lastLine,
-                List.of(DiagnosticsStore.origin(mixin, config, source, DiagnosticsStore.CHANGED)));
+                List.of(LoaderDiagnostics.WRITER.origin(mixin, config, source, DiagnosticsStore.CHANGED)));
     }
 
     @Test
     void hyinitsOwnMixinsAreNotBlamed() {
-        DiagnosticsStore.recordMethods(
+        LoaderDiagnostics.WRITER.recordMethods(
                 "com.hypixel.hytale.LateMain",
                 Map.of(
                         "lateMain",
@@ -36,9 +37,9 @@ class CrashBlameTest {
                                 0,
                                 0,
                                 "cc.irori.hyinit.mixin.impl.optional.MixinLateMain",
-                                "_hyinit.optional.mixins.json",
-                                "Hyinit-0.5.0.jar"))));
-        DiagnosticsStore.recordMethods(
+                                "_hyinit.mixins.json",
+                                "Hyinit-0.6.0.jar"))));
+        LoaderDiagnostics.WRITER.recordMethods(
                 "com.hypixel.hytale.server.core.console.ConsoleModule",
                 Map.of(
                         "initializeTerminal",
@@ -60,7 +61,7 @@ class CrashBlameTest {
 
     @Test
     void onlyTheOverloadThatHoldsTheFrameLineIsBlamed() {
-        DiagnosticsStore.recordMethods(
+        LoaderDiagnostics.WRITER.recordMethods(
                 "fx.Overloaded",
                 Map.of(
                         "run",

@@ -13,7 +13,6 @@ import java.util.Map;
 
 public final class JsonUtil {
 
-    // Private constructor to prevent instantiation
     private JsonUtil() {}
 
     public static List<String> readStringOrStringArray(JsonElement element) {

@@ -19,9 +19,9 @@
 package cc.irori.hyinit.mixin;
 
 import cc.irori.hyinit.HyinitLogger;
+import cc.irori.hyinit.LoaderDiagnostics;
 import cc.irori.hyinit.shared.DiagnosticsStore;
 import cc.irori.hyinit.shared.NativeClassDefiner;
-import cc.irori.hyinit.shared.SourceMetaStore;
 import cc.irori.hyinit.shared.SourceMetadata;
 import cc.irori.hyinit.util.LoaderUtil;
 import cc.irori.hyinit.util.UrlConversionException;
@@ -46,18 +46,19 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.spongepowered.asm.mixin.FabricUtil;
-import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigSource;
 import org.spongepowered.asm.mixin.transformer.Config;
 import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
 import org.spongepowered.asm.mixin.transformer.throwables.InvalidMixinException;
+import org.spongepowered.asm.util.Constants;
 
 public class HyinitClassLoader extends SecureClassLoader {
 
-    private static final boolean DEBUG = System.getProperty("hyinit.debugClassLoader") != null;
-
+    private static final boolean DEBUG = !"false".equals(System.getProperty("hyinit.debugClassLoader", "false"));
     private static final ClassLoader PLATFORM_CLASS_LOADER = getPlatformClassLoader();
+    private static final Path LAUNCHER_CODE_SOURCE =
+            LoaderUtil.normalizeExistingPath(UrlUtil.getCodeSource(HyinitClassLoader.class));
 
     private static volatile List<Config> mixinConfigs = List.of();
 
@@ -131,7 +132,7 @@ public class HyinitClassLoader extends SecureClassLoader {
             newCodeSources.add(path);
 
             this.codeSources = newCodeSources;
-            SourceMetaStore.put(path, metadata);
+            LoaderDiagnostics.WRITER.putSource(path, metadata);
         }
 
         urlLoader.addURL(UrlUtil.asUrl(path));
@@ -144,6 +145,9 @@ public class HyinitClassLoader extends SecureClassLoader {
         URL url = urlLoader.getResource(name);
         if (url == null) {
             url = originalLoader.getResource(name);
+            if (url != null && isHiddenParentResource(url, name)) {
+                return null;
+            }
         }
 
         return url;
@@ -165,12 +169,12 @@ public class HyinitClassLoader extends SecureClassLoader {
     public InputStream getResourceAsStream(String name) {
         Objects.requireNonNull(name, "name");
 
-        InputStream inputStream = urlLoader.getResourceAsStream(name);
-        if (inputStream == null) {
-            inputStream = originalLoader.getResourceAsStream(name);
+        URL url = getResource(name);
+        try {
+            return url == null ? null : url.openStream();
+        } catch (IOException e) {
+            return null;
         }
-
-        return inputStream;
     }
 
     @Override
@@ -180,11 +184,15 @@ public class HyinitClassLoader extends SecureClassLoader {
         Enumeration<URL> primary = urlLoader.getResources(name);
         Enumeration<URL> fallback = originalLoader.getResources(name);
 
-        if (!primary.hasMoreElements()) return fallback;
         if (!fallback.hasMoreElements()) return primary;
 
         var merged = Collections.list(primary);
-        while (fallback.hasMoreElements()) merged.add(fallback.nextElement());
+        while (fallback.hasMoreElements()) {
+            URL url = fallback.nextElement();
+            if (!isHiddenParentResource(url, name)) {
+                merged.add(url);
+            }
+        }
         return Collections.enumeration(merged);
     }
 
@@ -216,11 +224,8 @@ public class HyinitClassLoader extends SecureClassLoader {
         }
     }
 
-    private boolean definesLocally(String name) {
-        return !name.startsWith("cc.irori.hyinit.shared.")
-                && !name.equals(getClass().getName())
-                && !name.startsWith("java.")
-                && !isParentDelegated(name);
+    private static boolean definesLocally(String name) {
+        return !name.startsWith("java.") && !isLauncherClass(name);
     }
 
     private Class<?> loadClassUnderGate(String name, boolean resolve) throws ClassNotFoundException {
@@ -228,12 +233,9 @@ public class HyinitClassLoader extends SecureClassLoader {
             Class<?> c = findLoadedClass(name);
 
             if (c == null) {
-                if (name.startsWith("cc.irori.hyinit.shared.")
-                        || name.equals(getClass().getName())) {
-                    c = originalLoader.loadClass(name);
-                } else if (name.startsWith("java.")) {
+                if (name.startsWith("java.")) {
                     c = PLATFORM_CLASS_LOADER.loadClass(name);
-                } else if (isParentDelegated(name)) {
+                } else if (isLauncherClass(name)) {
                     c = originalLoader.loadClass(name);
                 } else {
                     c = tryLoadClass(name);
@@ -242,7 +244,7 @@ public class HyinitClassLoader extends SecureClassLoader {
                         String fileName = LoaderUtil.getClassFileName(name);
                         URL url = originalLoader.getResource(fileName);
 
-                        if (url == null) {
+                        if (url == null || isGameSideClass(name)) {
                             try {
                                 c = PLATFORM_CLASS_LOADER.loadClass(name);
                             } catch (ClassNotFoundException e) {
@@ -332,33 +334,10 @@ public class HyinitClassLoader extends SecureClassLoader {
     }
 
     public byte[] getClassByteArray(String name, boolean runTransformers) throws IOException {
-        byte[] bytes;
         if (runTransformers) {
-            bytes = getPreMixinClassBytes(name);
-        } else {
-            bytes = getRawClassBytes(name);
+            return getPreMixinClassBytes(name);
         }
-
-        if (bytes != null) {
-            return bytes;
-        }
-
-        // No class file on disk, test for synthetic class generation for @Accessor and @Invoker
-        if (isTransformerInitialized()) {
-            try {
-                byte[] generated = transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
-                if (generated != null) {
-                    return generated;
-                }
-            } catch (Throwable t) {
-                if (DEBUG) {
-                    HyinitLogger.get().warn(String.format("Generating synthetic class %s failed", name), t);
-                }
-                // Not a synthetic class. Fall through.
-            }
-        }
-
-        return null;
+        return getRawClassBytes(name);
     }
 
     public byte[] getRawClassBytes(String name) throws IOException {
@@ -428,46 +407,27 @@ public class HyinitClassLoader extends SecureClassLoader {
             return original;
         }
 
-        if (original != null) {
-            long start = System.nanoTime();
-            try {
-                return transformer.transformClassBytes(name, name, original);
-            } catch (Throwable t) {
-                String message = String.format("Mixin transformation of %s failed", name);
-                String origin = describeMixinOrigin(name);
-                if (origin != null) {
-                    message = message + " (applied by " + origin + ")";
-                }
-                HyinitLogger.get().error(message, t);
-                String blamed = blamedJar(t);
-                if (blamed == null && origin != null && !origin.contains(", ")) {
-                    blamed = origin;
-                }
-                DiagnosticsStore.addProblem(DiagnosticsStore.ERROR, message, blamed, t);
-                throw new TransformationException(message, t);
-            } finally {
-                DiagnosticsStore.addTransformation(System.nanoTime() - start);
-            }
-        }
-
-        // No class file on disk, proceed with Mixin's generateClass for synthetics
+        long start = System.nanoTime();
         try {
-            byte[] generated = transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
-            if (generated != null) {
-                if (DEBUG) {
-                    HyinitLogger.get()
-                            .info(String.format("Generated synthetic class: %s (%d bytes)", name, generated.length));
-                }
-                return generated;
-            }
+            return transformer.transformClassBytes(name, name, original);
         } catch (Throwable t) {
-            if (DEBUG) {
-                HyinitLogger.get().warn(String.format("Generating synthetic class %s failed", name), t);
+            String message = String.format("Mixin transformation of %s failed", name);
+            String origin = describeMixinOrigin(name);
+            if (origin != null) {
+                message = message + " (applied by " + origin + ")";
             }
-            // fall through on no synthetic classes
+            HyinitLogger.get().error(message, t);
+            String blamed = blamedJar(t);
+            if (blamed == null && origin != null && !origin.contains(", ")) {
+                blamed = origin;
+            }
+            LoaderDiagnostics.WRITER.addProblem(DiagnosticsStore.ERROR, message, blamed, t);
+            throw new TransformationException(message, t);
+        } finally {
+            if (original != null) {
+                LoaderDiagnostics.WRITER.addTransformation(System.nanoTime() - start);
+            }
         }
-
-        return null;
     }
 
     public boolean isClassLoaded(String name) {
@@ -504,11 +464,20 @@ public class HyinitClassLoader extends SecureClassLoader {
                 sourcePath, path -> new Metadata(new CodeSource(UrlUtil.asUrl(path), (Certificate[]) null)));
     }
 
-    private static final Set<String> PARENT_DELEGATED =
-            Set.of("org.objectweb.asm.", "org.spongepowered.asm.", "com.llamalad7.mixinextras.");
+    private static final Set<String> LAUNCHER_PACKAGES =
+            Set.of("cc.irori.hyinit.", "org.objectweb.asm.", "org.spongepowered.asm.", "com.llamalad7.mixinextras.");
+    private static final Set<String> GAME_SIDE_PACKAGES = Set.of("cc.irori.hyinit.dummy.", "cc.irori.hyinit.early.");
 
-    private static boolean isParentDelegated(String name) {
-        for (String prefix : PARENT_DELEGATED) {
+    private static boolean isLauncherClass(String name) {
+        return !isMixinSynthetic(name) && !isGameSideClass(name) && startsWithAny(name, LAUNCHER_PACKAGES);
+    }
+
+    private static boolean isGameSideClass(String name) {
+        return startsWithAny(name, GAME_SIDE_PACKAGES);
+    }
+
+    private static boolean startsWithAny(String name, Set<String> prefixes) {
+        for (String prefix : prefixes) {
             if (name.startsWith(prefix)) {
                 return true;
             }
@@ -516,24 +485,13 @@ public class HyinitClassLoader extends SecureClassLoader {
         return false;
     }
 
-    private static final Set<String> TRANSFORM_EXCLUSIONS = Set.of(
-            "java.",
-            "javax.",
-            "jdk.",
-            "sun.",
-            "com.sun.",
-            "org.objectweb.asm.",
-            "org.spongepowered.asm.",
-            "com.llamalad7.mixinextras.",
-            "cc.irori.hyinit.mixin.",
-            "cc.irori.hyinit.shared.",
-            "org.slf4j.",
-            "org.apache.logging.",
-            "ch.qos.logback.",
-            "com.google.gson.",
-            "com.google.common.flogger.",
-            "org.bouncycastle.",
-            "com.hypixel.hytale.plugin.early.ClassTransformer");
+    private static boolean isMixinSynthetic(String name) {
+        return name.startsWith(MIXIN_SYNTHETIC_PREFIX);
+    }
+
+    private static final String MIXIN_SYNTHETIC_PREFIX = Constants.SYNTHETIC_PACKAGE + ".";
+
+    private static final String CLASS_TRANSFORMER = "com.hypixel.hytale.plugin.early.ClassTransformer";
 
     private static String describeMixinOrigin(String name) {
         StringBuilder origins = new StringBuilder();
@@ -569,12 +527,19 @@ public class HyinitClassLoader extends SecureClassLoader {
     }
 
     private static boolean canTransformClass(String name) {
-        for (String prefix : TRANSFORM_EXCLUSIONS) {
-            if (name.startsWith(prefix)) {
-                return false;
-            }
+        return !isLauncherClass(name) && !name.startsWith(CLASS_TRANSFORMER);
+    }
+
+    private boolean isHiddenParentResource(URL url, String name) {
+        if (!hasRegularCodeSource(url)) {
+            return false;
         }
-        return true;
+        try {
+            Path source = getCodeSource(url, name);
+            return codeSources.contains(source) || source.equals(LAUNCHER_CODE_SOURCE);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private static boolean hasRegularCodeSource(URL url) {

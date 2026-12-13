@@ -64,7 +64,7 @@ class FingerprintsTest {
                         "manifest.json",
                         ("{\"Group\":\"Example\",\"Name\":\"" + name.replace(".jar", "")
                                         + "\",\"Version\":\"1.0.0\",\"Mixins\":[\"test.mixins.json\"],"
-                                        + "\"HyinitChangedTargets\":\"skip\"}")
+                                        + "\"HyinitChangedTargets\":\"compare\"}")
                                 .getBytes(StandardCharsets.UTF_8),
                         "test.mixins.json",
                         "{\"package\":\"example\",\"mixins\":[\"MixinTarget\",\"MixinOther\"]}"
@@ -291,7 +291,7 @@ class FingerprintsTest {
     }
 
     @Test
-    void atTargetsAreRecordedAtTheirDeclaringClassOnlyWhenAskedFor() throws IOException {
+    void atTargetsAreRecordedAtTheirDeclaringClass() throws IOException {
         ClassNode child = new ClassNode();
         child.version = Opcodes.V21;
         child.access = Opcodes.ACC_PUBLIC;
@@ -310,7 +310,6 @@ class FingerprintsTest {
         mixin.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false)
                 .visitArray("targets")
                 .visit(null, "example.Target");
-        mixin.visitAnnotation("Lcc/irori/hyinit/api/FingerprintAtTargets;", false);
         MethodNode handler = new MethodNode(Opcodes.ACC_PRIVATE, "handler", "()V", null, null);
         var inject = handler.visitAnnotation("Lorg/spongepowered/asm/mixin/injection/Inject;", true);
         inject.visitArray("method").visit(null, "run");
@@ -342,7 +341,7 @@ class FingerprintsTest {
     }
 
     @Test
-    void theManifestKeyRecordsAtTargetsOfEveryMixinThatResolves() throws IOException {
+    void atTargetsOfEveryMixinThatResolvesAreRecorded() throws IOException {
         Path server = jar(
                 root.resolve("all-server.jar"), Map.of("example/Target.class", bytes(owner("lambda$run$0", false, 7))));
         Map<String, byte[]> entries = new TreeMap<>();
@@ -351,10 +350,7 @@ class FingerprintsTest {
                 "{\"package\":\"example\",\"mixins\":[\"MixinTarget\",\"MixinJdk\"]}".getBytes(StandardCharsets.UTF_8));
         entries.put("example/MixinTarget.class", bytes(atMixin("example/MixinTarget", "Lexample/Target;run()I")));
         entries.put("example/MixinJdk.class", bytes(atMixin("example/MixinJdk", "Ljava/lang/String;length()I")));
-        entries.put(
-                "manifest.json",
-                "{\"Mixins\":[\"at.mixins.json\"],\"HyinitFingerprintAtTargets\":true}"
-                        .getBytes(StandardCharsets.UTF_8));
+        entries.put("manifest.json", "{\"Mixins\":[\"at.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
         Path mod = jar(root.resolve("all.jar"), entries);
 
         Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", server)));
@@ -368,16 +364,70 @@ class FingerprintsTest {
                     json);
             assertFalse(json.contains("\"example.MixinJdk\": []"), json);
         }
+    }
 
-        entries.put(
-                "manifest.json",
-                "{\"Mixins\":[\"at.mixins.json\"],\"HyinitFingerprintAtTargets\":\"yes\"}"
-                        .getBytes(StandardCharsets.UTF_8));
-        Path typo = jar(root.resolve("typo.jar"), entries);
-        var error = assertThrows(
+    @Test
+    void writingFailsOnAMissingMixinConfigOrClass() throws IOException {
+        Path server =
+                jar(root.resolve("strict-server.jar"), Map.of("example/Target.class", bytes(owner("run", false, 1))));
+        Path noConfig = jar(
+                root.resolve("no-config.jar"),
+                Map.of("manifest.json", "{\"Mixins\":[\"typo.mixins.json\"]}".getBytes(StandardCharsets.UTF_8)));
+        var config = assertThrows(
                 ConfigCollector.StartupValidationException.class,
-                () -> Fingerprints.write(typo, List.of(new Fingerprints.Server("0.8.0", server))));
-        assertEquals("typo.jar sets HyinitFingerprintAtTargets to \"yes\", not true or false.", error.getMessage());
+                () -> Fingerprints.write(noConfig, List.of(new Fingerprints.Server("0.8.0", server))));
+        assertEquals(
+                "no-config.jar lists Mixin config typo.mixins.json, which is not in the JAR.", config.getMessage());
+
+        Path noClass = jar(
+                root.resolve("no-class.jar"),
+                Map.of(
+                        "manifest.json",
+                        "{\"Hyxin\":{\"Configs\":[\"/test.mixins.json\"]}}".getBytes(StandardCharsets.UTF_8),
+                        "test.mixins.json",
+                        "{\"package\":\"example\",\"mixins\":[\"MixinTarget\",\"MixinGone\"]}"
+                                .getBytes(StandardCharsets.UTF_8),
+                        "example/MixinTarget.class",
+                        mixin("example/MixinTarget")));
+        var missing = assertThrows(
+                ConfigCollector.StartupValidationException.class,
+                () -> Fingerprints.write(noClass, List.of(new Fingerprints.Server("0.8.0", server))));
+        assertEquals(
+                "no-class.jar has no Mixin class example.MixinGone, which test.mixins.json lists.",
+                missing.getMessage());
+        try (ZipFile written = new ZipFile(noClass.toFile())) {
+            assertNull(written.getEntry(Fingerprints.ENTRY));
+        }
+    }
+
+    @Test
+    void writingStopsOnAMixinThatStillUsesIfMixin() throws IOException {
+        Path server =
+                jar(root.resolve("removed-server.jar"), Map.of("example/Target.class", bytes(owner("run", false, 1))));
+        ClassNode mixin = atMixin("example/MixinTarget", "Lexample/Target;run()I");
+        mixin.visitAnnotation("Lcc/irori/hyinit/api/IfMixin;", false)
+                .visitArray("value")
+                .visit(null, "example.Other");
+        Path mod = jar(
+                root.resolve("removed.jar"),
+                Map.of(
+                        "manifest.json",
+                        "{\"Mixins\":[\"at.mixins.json\"]}".getBytes(StandardCharsets.UTF_8),
+                        "at.mixins.json",
+                        "{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}".getBytes(StandardCharsets.UTF_8),
+                        "example/MixinTarget.class",
+                        bytes(mixin)));
+        var stop = assertThrows(
+                ConfigCollector.StartupValidationException.class,
+                () -> Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", server))));
+        assertEquals(
+                List.of("Mixin class example.MixinTarget of removed.jar uses @IfMixin, which Hyinit 0.6.0 removed."
+                        + " Decide in IMixinConfigPlugin.shouldApplyMixin with HyinitDiagnostics.mixinApplied instead."
+                        + " Update or remove removed.jar."),
+                stop.problems());
+        try (ZipFile written = new ZipFile(mod.toFile())) {
+            assertNull(written.getEntry(Fingerprints.ENTRY));
+        }
     }
 
     private static ClassNode atMixin(String name, String target) {
@@ -435,6 +485,69 @@ class FingerprintsTest {
     }
 
     @Test
+    void hyxinManifestsListTheirMixins() throws IOException {
+        Path jar = jar(
+                root.resolve("hyxin.jar"),
+                Map.of(
+                        "manifest.json",
+                        "{\"Hyxin\":{\"Configs\":[\"/test.mixins.json\",\"elsewhere.mixins.json\"]}}"
+                                .getBytes(StandardCharsets.UTF_8),
+                        "test.mixins.json",
+                        "{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}".getBytes(StandardCharsets.UTF_8),
+                        "example/MixinTarget.class",
+                        mixin("example/MixinTarget")));
+        try (java.util.jar.JarFile mod = new java.util.jar.JarFile(jar.toFile())) {
+            assertEquals(
+                    Set.of("example.MixinTarget"), Fingerprints.mixins(mod, jar).keySet());
+        }
+    }
+
+    @Test
+    void aConfigWithoutPackageIsSkippedAtStartupAndFailsTheWrite() throws IOException {
+        Path jar = jar(
+                root.resolve("no-package.jar"),
+                Map.of(
+                        "manifest.json",
+                        "{\"Mixins\":[\"bare.mixins.json\",\"test.mixins.json\"]}".getBytes(StandardCharsets.UTF_8),
+                        "bare.mixins.json",
+                        "{\"mixins\":[\"MixinTarget\"]}".getBytes(StandardCharsets.UTF_8),
+                        "test.mixins.json",
+                        "{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}".getBytes(StandardCharsets.UTF_8),
+                        "example/MixinTarget.class",
+                        mixin("example/MixinTarget")));
+        try (java.util.jar.JarFile mod = new java.util.jar.JarFile(jar.toFile())) {
+            assertEquals(
+                    Set.of("example.MixinTarget"), Fingerprints.mixins(mod, jar).keySet());
+        }
+        Path server =
+                jar(root.resolve("package-server.jar"), Map.of("example/Target.class", bytes(owner("run", false, 1))));
+        var failure = assertThrows(
+                ConfigCollector.StartupValidationException.class,
+                () -> Fingerprints.write(jar, List.of(new Fingerprints.Server("0.8.0", server))));
+        assertEquals("no-package.jar has Mixin config bare.mixins.json without a package.", failure.getMessage());
+    }
+
+    @Test
+    void aConfigPackageWithATrailingDotIsRead() throws IOException {
+        Path jar = jar(
+                root.resolve("dot-package.jar"),
+                Map.of(
+                        "manifest.json",
+                        "{\"Mixins\":[\"test.mixins.json\"]}".getBytes(StandardCharsets.UTF_8),
+                        "test.mixins.json",
+                        "{\"package\":\"example.\",\"mixins\":[\"MixinTarget\"]}".getBytes(StandardCharsets.UTF_8),
+                        "example/MixinTarget.class",
+                        mixin("example/MixinTarget")));
+        Path server =
+                jar(root.resolve("dot-server.jar"), Map.of("example/Target.class", bytes(owner("run", false, 1))));
+        Fingerprints.write(jar, List.of(new Fingerprints.Server("0.8.0", server)));
+        try (java.util.jar.JarFile mod = new java.util.jar.JarFile(jar.toFile())) {
+            assertEquals(
+                    Set.of("example.MixinTarget"), Fingerprints.mixins(mod, jar).keySet());
+        }
+    }
+
+    @Test
     void aJarWithoutFingerprintsIsNotShipped() throws IOException {
         Path jar = jar(root.resolve("plain.jar"), Map.of("manifest.json", "{}".getBytes(StandardCharsets.UTF_8)));
         Fingerprints.Check check =
@@ -444,9 +557,9 @@ class FingerprintsTest {
     }
 
     @Test
-    void theManifestKeyAcceptsCompareWarnAndSkipOnly() throws IOException {
+    void everyManifestValueComparesAndAnyValueButCompareWarns() throws IOException {
         Path dir = Files.createDirectories(root.resolve("modes")).toRealPath();
-        for (String mode : List.of("compare", "warn", "skip", "off")) {
+        for (String mode : List.of("compare", "warn", "skip")) {
             jar(
                     dir.resolve(mode + ".jar"),
                     Map.of(
@@ -455,26 +568,19 @@ class FingerprintsTest {
                                             + "\"}")
                                     .getBytes(StandardCharsets.UTF_8)));
         }
-        jar(
-                dir.resolve("shipped.jar"),
-                Map.of(
-                        "manifest.json",
-                        "{\"Group\":\"Example\",\"Name\":\"shipped\"}".getBytes(StandardCharsets.UTF_8),
-                        Fingerprints.ENTRY,
-                        "{\"format\":1,\"servers\":{}}".getBytes(StandardCharsets.UTF_8)));
         ConfigCollector.Result result = ConfigCollector.collectMixinConfigs(
-                ConfigCollector.serverConfig(root), List.of(dir), root.resolve("Hyinit.jar"));
+                ConfigCollector.serverConfig(root), List.of(dir), root.resolve("Hyinit.jar"), "0.6.0");
         assertEquals(
-                Map.of(
-                        dir.resolve("compare.jar"), "compare",
-                        dir.resolve("warn.jar"), "warn",
-                        dir.resolve("skip.jar"), "skip"),
+                Set.of(dir.resolve("compare.jar"), dir.resolve("warn.jar"), dir.resolve("skip.jar")),
                 result.changedTargets());
         assertEquals(
-                List.of("off.jar"),
-                result.warnings().stream()
-                        .filter(problem -> problem.message().contains("HyinitChangedTargets"))
-                        .map(problem -> problem.jar().getFileName().toString())
-                        .toList());
+                Set.of(
+                        "warn.jar sets HyinitChangedTargets to \"warn\", which this Hyinit does not know."
+                                + " It is treated as \"compare\", the only valid value.",
+                        "skip.jar sets HyinitChangedTargets to \"skip\", which this Hyinit does not know."
+                                + " It is treated as \"compare\", the only valid value."),
+                Set.copyOf(result.warnings().stream()
+                        .map(ConfigCollector.Problem::message)
+                        .toList()));
     }
 }

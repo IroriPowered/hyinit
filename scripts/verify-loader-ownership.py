@@ -84,7 +84,11 @@ def main():
                 "-Dmixin.debug.countInjections=true", "-jar", hyinit, "--server-jar", server,
                 "--accept-early-plugins", "--disable-sentry"], runtime, runtime / "runtime.log")
             passed = code == 0 and (runtime / "ownership-passed.txt").is_file() and "HYINIT_OWNERSHIP_PASS " + mode in text
-            if mode.startswith("invalid-"): passed = passed and "Ignoring HyinitSharedPackages" in text
+            if mode == "invalid-package":
+                passed = passed and any("Hyinit/WARN" in line and "Ignoring HyinitSharedPackages in ownership-combined.jar" in line
+                                        and "other.*" in line
+                                        and line.endswith("The next minor version of Hyinit stops startup on this.")
+                                        for line in text.splitlines())
             result["phases"][mode] = {"status": "passed" if passed else "failed", "exitCode": code}
             print(mode + ": " + result["phases"][mode]["status"], flush=True)
             if not passed:

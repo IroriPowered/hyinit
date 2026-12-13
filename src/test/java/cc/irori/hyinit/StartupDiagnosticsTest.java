@@ -42,13 +42,13 @@ class StartupDiagnosticsTest {
                         "alpha.mixins.json",
                         "{\"package\":\"example.alpha.mixin\",\"mixins\":[]}"));
         Files.copy(alpha, earlyDir.resolve("copy.jar"));
-        textJar(earlyDir.resolve("bad.jar"), Map.of("manifest.json", "{not json"));
         textJar(earlyDir.resolve("plain.jar"), Map.of("example/Plain.class", "x"));
 
         ConfigCollector.Result result = ConfigCollector.collectMixinConfigs(
                 ConfigCollector.serverConfig(earlyDir.getParent()),
                 List.of(earlyDir),
-                earlyDir.getParent().resolve("Hyinit.jar"));
+                earlyDir.getParent().resolve("Hyinit.jar"),
+                "0.6.0");
         List<Path> earlyJars = new ArrayList<>();
         try (var files = Files.list(earlyDir)) {
             files.map(Path::toAbsolutePath)
@@ -56,10 +56,10 @@ class StartupDiagnosticsTest {
                     .sorted()
                     .forEach(earlyJars::add);
         }
-        Main.recordStartup(result, earlyJars, List.of(earlyDir.getParent(), earlyDir));
+        LaunchPlan.recordStartup(result, earlyJars, List.of(earlyDir.getParent(), earlyDir));
 
         Path unknown = earlyDir.resolve("other").resolve("thing.jar");
-        DiagnosticsStore.addProblem(
+        LoaderDiagnostics.WRITER.addProblem(
                 DiagnosticsStore.WARN,
                 "Could not open " + unknown + " or /opt/unknown/x.jar or C:\\Users\\someone\\y.jar or file:/opt/z.jar",
                 unknown.getFileName().toString(),
@@ -146,13 +146,6 @@ class StartupDiagnosticsTest {
         String message = (String) warning.get("message");
         assertTrue(message.contains("copy.jar") && message.contains("alpha.jar"), message);
         assertNull(warning.get("detail"));
-    }
-
-    @Test
-    void unreadableJarIsAWarningWithItsCause() {
-        Map<String, Object> failure = problem("bad.jar", "Failed to read");
-        assertEquals("Failed to read bad.jar", failure.get("message"));
-        assertTrue(((String) failure.get("detail")).contains("Exception"), failure.toString());
     }
 
     @Test

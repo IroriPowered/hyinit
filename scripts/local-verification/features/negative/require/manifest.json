@@ -1,0 +1,7 @@
+{
+  "Group": "LocalVerification",
+  "Name": "FeaturesNegative",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.negative.require"],
+  "Mixins": ["negative.mixins.json"]
+}

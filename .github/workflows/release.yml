@@ -1,0 +1,47 @@
+name: Release
+
+# Runs when a version tag is pushed. build.yml builds that tag once and verifies the same JAR on Hytale 0.8.1 and 0.9.0-pre.1.1, and this
+# workflow attaches exactly the files of that run's "Artifacts" upload plus their SHA-256
+# to a draft release. Nothing is rebuilt and nothing is uploaded from a developer machine.
+# Add the release notes to the draft and publish it.
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+*"
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: Artifacts
+          path: dist
+      - name: Check that the artifacts are the tagged version
+        run: |
+          ls -l dist
+          test "$(find dist -type f | wc -l)" -eq 2
+          test -f "dist/Hyinit-$TAG.jar" || { echo "The build did not produce Hyinit-$TAG.jar. Set project_version in gradle.properties to $TAG before tagging." >&2; exit 1; }
+          test -f "dist/hyinit-api-$TAG.jar"
+      - name: Create a draft release with the tested artifacts
+        run: |
+          cd dist
+          sha256sum "Hyinit-$TAG.jar" "hyinit-api-$TAG.jar" | tee SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes "Add the release notes before publishing." \
+            "Hyinit-$TAG.jar" "hyinit-api-$TAG.jar" SHA256SUMS.txt

@@ -1,0 +1,7 @@
+{
+  "Group": "LocalVerification",
+  "Name": "FeaturesExpect",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.negative.expect"],
+  "Mixins": ["negative-expect.mixins.json"]
+}

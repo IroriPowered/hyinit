@@ -48,9 +48,6 @@ public final class Fingerprints {
     static final String COMPARED = "compared";
     static final String NOT_SHIPPED = "notShipped";
     static final String FAILED = "failed";
-    static final Set<String> MODES = Set.of("compare", "warn", "skip");
-    private static final String AT_TARGETS = "Lcc/irori/hyinit/api/FingerprintAtTargets;";
-    private static final String AT_TARGETS_KEY = "HyinitFingerprintAtTargets";
 
     private Fingerprints() {}
 
@@ -210,8 +207,6 @@ public final class Fingerprints {
                                         || !rebinds(
                                                 mixins.get(mixin),
                                                 guard,
-                                                applicable,
-                                                mixins,
                                                 classes.get(owner),
                                                 member.substring(0, member.indexOf('('))));
                         changes.add(new Change(
@@ -225,22 +220,15 @@ public final class Fingerprints {
                     }
                 }
             }
+            return new Check(COMPARED, chosen, changes, null);
         }
-        return new Check(COMPARED, chosen, changes, null);
     }
 
-    private static boolean rebinds(
-            ClassNode mixin,
-            MixinConditions.Guard guard,
-            Set<String> applicable,
-            Map<String, ClassNode> mixins,
-            ClassNode target,
-            String method) {
+    private static boolean rebinds(ClassNode mixin, MixinConditions.Guard guard, ClassNode target, String method) {
         if (target == null) {
             return false;
         }
-        ClassNode node = MixinConditions.applying(
-                mixin, guard, other -> !mixins.containsKey(other) || applicable.contains(other));
+        ClassNode node = MixinConditions.applying(mixin, guard);
         return MixinTargets.touches(node, target.methods).stream()
                 .anyMatch(touch -> touch.target().name.equals(method));
     }
@@ -280,6 +268,37 @@ public final class Fingerprints {
         return messages;
     }
 
+    static String codeMessage(String jar, List<CallCheck.Missing> found, String running, String report) {
+        List<CallCheck.Missing> uses =
+                found.stream().filter(missing -> missing.kind().equals("use")).toList();
+        List<CallCheck.Missing> unimplemented = found.stream()
+                .filter(missing -> missing.kind().equals("implement"))
+                .toList();
+        if (uses.isEmpty() && unimplemented.isEmpty()) {
+            return null;
+        }
+        CallCheck.Missing first = (uses.isEmpty() ? unimplemented : uses).getFirst();
+        List<String> parts = new ArrayList<>();
+        if (!uses.isEmpty()) {
+            parts.add("uses " + distinct(uses) + " member(s) that Hytale " + running + " does not have");
+        }
+        if (!unimplemented.isEmpty()) {
+            parts.add("does not implement " + distinct(unimplemented) + " method(s) that Hytale " + running
+                    + " requires");
+        }
+        return jar + " " + String.join(" and ", parts) + ". The first is "
+                + (first.member() == null ? first.owner() : first.owner() + "." + first.member())
+                + (uses.isEmpty() ? ", missing in " : ", used by ") + first.user() + ". It fails when "
+                + first.user() + " is used." + (report == null ? "" : " See " + report + ".");
+    }
+
+    private static long distinct(List<CallCheck.Missing> found) {
+        return found.stream()
+                .map(missing -> missing.owner() + "." + missing.member())
+                .distinct()
+                .count();
+    }
+
     private static List<String> members(List<Change> changes, String kind) {
         return changes.stream()
                 .filter(change -> change.kind().equals(kind))
@@ -289,16 +308,6 @@ public final class Fingerprints {
                 .toList();
     }
 
-    static String reason(Change change, String running) {
-        if (change.kind().equals("call") || change.kind().equals("shadow")) {
-            return "Hytale " + running + " has no " + change.className()
-                    + (change.member() == null ? "" : "." + change.member());
-        }
-        return change.status().equals("unverified")
-                ? "no fingerprints for Hytale " + change.baseline()
-                : "Hytale changed " + change.className() + "." + change.member() + " since " + change.baseline();
-    }
-
     static String describe(List<Change> changes) {
         long fields = changes.stream()
                 .filter(change -> change.member() != null && !change.member().contains("("))
@@ -306,7 +315,7 @@ public final class Fingerprints {
                 .distinct()
                 .count();
         long methods = changes.stream()
-                .filter(change -> change.member() != null && change.member().contains("("))
+                .filter(change -> change.member() == null || change.member().contains("("))
                 .map(change -> change.className() + "." + change.member())
                 .distinct()
                 .count();
@@ -358,8 +367,18 @@ public final class Fingerprints {
         Map<String, Path> seen = new HashMap<>();
         int count = 0;
         try (JarFile mod = new JarFile(modJar.toFile(), false)) {
-            Map<String, ClassNode> mixins = mixins(mod, modJar);
-            boolean all = atTargetsByDefault(mod, modJar);
+            Map<String, ClassNode> mixins = mixins(mod, modJar, true);
+            List<String> removed = new ArrayList<>();
+            mixins.forEach((name, node) -> {
+                String problem = MixinConditions.removedAnnotation(
+                        node, name, modJar.getFileName().toString());
+                if (problem != null) {
+                    removed.add(problem);
+                }
+            });
+            if (!removed.isEmpty()) {
+                throw new ConfigCollector.StartupValidationException(removed);
+            }
             for (Server entry : servers) {
                 Path other = seen.putIfAbsent(entry.version(), entry.jar());
                 if (other != null) {
@@ -374,10 +393,7 @@ public final class Fingerprints {
                     MixinConditions.Guard guard = MixinConditions.hytale(VersionRange.Version.parse(entry.version()));
                     Set<String> applicable = MixinConditions.applicable(mixins, guard);
                     for (String name : applicable) {
-                        ClassNode node = MixinConditions.applying(
-                                mixins.get(name),
-                                guard,
-                                mixin -> !mixins.containsKey(mixin) || applicable.contains(mixin));
+                        ClassNode node = MixinConditions.applying(mixins.get(name), guard);
                         Set<String> keys = targets.computeIfAbsent(name, k -> new TreeSet<>());
                         for (String target : MixinTargets.mixinTargets(node)) {
                             ClassNode targetNode = JarUtil.classNode(server, target);
@@ -402,31 +418,26 @@ public final class Fingerprints {
                                 keys.add(owner + "." + member);
                             }
                         }
-                        boolean annotated =
-                                MixinTargets.annotations(node.invisibleAnnotations, node.visibleAnnotations).stream()
-                                        .anyMatch(annotation -> AT_TARGETS.equals(annotation.desc));
-                        if (all || annotated) {
-                            for (MixinTargets.Reference reference : MixinTargets.atTargets(node)) {
-                                String member = reference.field()
-                                        ? reference.name() + ":" + reference.desc()
-                                        : reference.name() + reference.desc();
-                                ClassNode declaring = declaring(
-                                        server, reference.owner(), member, reference.field(), new HashSet<>());
-                                if (declaring == null) {
-                                    continue;
-                                }
-                                String owner = declaring.name.replace('/', '.');
-                                if (reference.field()) {
-                                    fields.computeIfAbsent(owner, k -> new TreeMap<>())
-                                            .put(member, fieldHash(declaring, member));
-                                } else {
-                                    methods.computeIfAbsent(owner, k -> new TreeMap<>())
-                                            .put(member, hash(declaring, member));
-                                }
-                                atTargets
-                                        .computeIfAbsent(name, k -> new TreeSet<>())
-                                        .add(owner + "." + member);
+                        for (MixinTargets.Reference reference : MixinTargets.atTargets(node)) {
+                            String member = reference.field()
+                                    ? reference.name() + ":" + reference.desc()
+                                    : reference.name() + reference.desc();
+                            ClassNode declaring =
+                                    declaring(server, reference.owner(), member, reference.field(), new HashSet<>());
+                            if (declaring == null) {
+                                continue;
                             }
+                            String owner = declaring.name.replace('/', '.');
+                            if (reference.field()) {
+                                fields.computeIfAbsent(owner, k -> new TreeMap<>())
+                                        .put(member, fieldHash(declaring, member));
+                            } else {
+                                methods.computeIfAbsent(owner, k -> new TreeMap<>())
+                                        .put(member, hash(declaring, member));
+                            }
+                            atTargets
+                                    .computeIfAbsent(name, k -> new TreeSet<>())
+                                    .add(owner + "." + member);
                         }
                     }
                 }
@@ -526,39 +537,45 @@ public final class Fingerprints {
         return null;
     }
 
-    private static boolean atTargetsByDefault(JarFile mod, Path modJar) throws IOException {
-        JsonElement manifest = JarUtil.json(mod, "manifest.json");
-        if (manifest == null || !manifest.isJsonObject()) {
-            return false;
-        }
-        JsonElement value = manifest.getAsJsonObject().get(AT_TARGETS_KEY);
-        if (value == null) {
-            return false;
-        }
-        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
-            throw new ConfigCollector.StartupValidationException(
-                    modJar.getFileName() + " sets " + AT_TARGETS_KEY + " to " + value + ", not true or false.");
-        }
-        return value.getAsBoolean();
+    static Map<String, ClassNode> mixins(JarFile mod, Path modJar) throws IOException {
+        return mixins(mod, modJar, false);
     }
 
-    static Map<String, ClassNode> mixins(JarFile mod, Path modJar) throws IOException {
+    private static Map<String, ClassNode> mixins(JarFile mod, Path modJar, boolean strict) throws IOException {
         Map<String, ClassNode> mixins = new TreeMap<>();
         JsonElement manifest = JarUtil.json(mod, "manifest.json");
         if (manifest == null || !manifest.isJsonObject()) {
             return mixins;
         }
-        for (String config :
-                JsonUtil.readStringOrStringArray(manifest.getAsJsonObject().get("Mixins"))) {
-            JsonObject root = json(mod, config.startsWith("/") ? config.substring(1) : config);
-            String prefix = root.get("package").getAsString() + ".";
+        for (String config : ConfigCollector.extractMixinConfigs(manifest.getAsJsonObject())) {
+            String path = ConfigCollector.normalizeConfigPath(config);
+            if (path.isEmpty() || mod.getEntry(path) == null) {
+                if (strict) {
+                    throw new ConfigCollector.StartupValidationException(
+                            modJar.getFileName() + " lists Mixin config " + config + ", which is not in the JAR.");
+                }
+                continue;
+            }
+            JsonObject root = json(mod, path);
+            JsonElement mixinPackage = root.get("package");
+            if (mixinPackage == null || !mixinPackage.isJsonPrimitive()) {
+                if (strict) {
+                    throw new ConfigCollector.StartupValidationException(
+                            modJar.getFileName() + " has Mixin config " + path + " without a package.");
+                }
+                continue;
+            }
+            String name = mixinPackage.getAsString();
+            String prefix = name.endsWith(".") ? name : name + ".";
             for (String key : List.of("mixins", "server")) {
                 for (String mixin : JsonUtil.readStringOrStringArray(root.get(key))) {
                     ClassNode node = JarUtil.classNode(mod, prefix + mixin);
-                    if (node == null) {
-                        throw new IOException(modJar.getFileName() + " has no Mixin class " + prefix + mixin);
+                    if (node != null) {
+                        mixins.put(prefix + mixin, node);
+                    } else if (strict) {
+                        throw new ConfigCollector.StartupValidationException(modJar.getFileName()
+                                + " has no Mixin class " + prefix + mixin + ", which " + path + " lists.");
                     }
-                    mixins.put(prefix + mixin, node);
                 }
             }
         }
@@ -624,6 +641,14 @@ public final class Fingerprints {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(hash, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }

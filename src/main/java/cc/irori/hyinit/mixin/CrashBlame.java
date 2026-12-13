@@ -1,7 +1,8 @@
 package cc.irori.hyinit.mixin;
 
 import cc.irori.hyinit.HyinitLogger;
-import cc.irori.hyinit.shared.HyinitDiagnostics;
+import cc.irori.hyinit.LoaderDiagnostics;
+import cc.irori.hyinit.shared.DiagnosticsStore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -32,6 +33,10 @@ public final class CrashBlame implements Thread.UncaughtExceptionHandler {
             System.err.print("Exception in thread \"" + thread.getName() + "\" ");
             error.printStackTrace(System.err);
         }
+        blame(error);
+    }
+
+    public static void blame(Throwable error) {
         String blame = describe(error);
         if (blame != null) {
             HyinitLogger.get().error(blame);
@@ -42,15 +47,24 @@ public final class CrashBlame implements Thread.UncaughtExceptionHandler {
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Throwable cause = error; cause != null && seen.add(cause); cause = cause.getCause()) {
             for (StackTraceElement frame : cause.getStackTrace()) {
+                Map<String, List<DiagnosticsStore.MethodRecord>> methods =
+                        LoaderDiagnostics.WRITER.methodsOf(frame.getClassName());
+                List<DiagnosticsStore.MethodRecord> overloads =
+                        methods == null ? null : methods.get(frame.getMethodName());
+                if (overloads == null) {
+                    continue;
+                }
                 List<String> parts = new ArrayList<>();
-                for (Map<String, String> origin :
-                        HyinitDiagnostics.mixinsFor(frame.getClassName(), frame.getMethodName())) {
-                    String config = origin.get("config");
-                    String part = origin.get("mixin") + " from " + origin.get("source");
-                    if ((config == null || !config.startsWith("_hyinit"))
-                            && covers(origin, frame.getLineNumber())
-                            && !parts.contains(part)) {
-                        parts.add(part);
+                for (DiagnosticsStore.MethodRecord overload : overloads) {
+                    if (!covers(overload, frame.getLineNumber())) {
+                        continue;
+                    }
+                    for (DiagnosticsStore.MethodOrigin origin : overload.origins()) {
+                        String part = origin.mixin() + " from " + origin.source();
+                        if ((origin.config() == null || !origin.config().startsWith("_hyinit"))
+                                && !parts.contains(part)) {
+                            parts.add(part);
+                        }
                     }
                 }
                 if (!parts.isEmpty()) {
@@ -62,12 +76,10 @@ public final class CrashBlame implements Thread.UncaughtExceptionHandler {
         return null;
     }
 
-    private static boolean covers(Map<String, String> origin, int line) {
-        String first = origin.get("firstLine");
-        String last = origin.get("lastLine");
+    private static boolean covers(DiagnosticsStore.MethodRecord overload, int line) {
         return line <= 0
-                || first == null
-                || last == null
-                || (Integer.parseInt(first) <= line && line <= Integer.parseInt(last));
+                || overload.firstLine() <= 0
+                || overload.lastLine() <= 0
+                || (overload.firstLine() <= line && line <= overload.lastLine());
     }
 }

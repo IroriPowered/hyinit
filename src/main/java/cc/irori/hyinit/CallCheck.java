@@ -6,6 +6,7 @@ import cc.irori.hyinit.util.JarUtil;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.lang.invoke.LambdaMetafactory;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,11 +18,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.Predicate;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Handle;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
@@ -41,15 +42,11 @@ import org.spongepowered.asm.util.Annotations;
 final class CallCheck {
 
     private static final String SHADOW = Type.getDescriptor(Shadow.class);
+    private static final String LAMBDA_FACTORY = "java/lang/invoke/LambdaMetafactory";
 
     private CallCheck() {}
 
-    record Missing(String user, boolean mixin, String owner, String member, String kind) {
-
-        String describe() {
-            return member == null ? owner : owner + "." + member;
-        }
-    }
+    record Missing(String user, String owner, String member, String kind) {}
 
     static final class Server implements AutoCloseable {
 
@@ -108,27 +105,73 @@ final class CallCheck {
         }
     }
 
+    record Analysis(List<Missing> mixins, List<Missing> plugin) {}
+
     static List<Missing> scan(Server server, Path modJar, MixinConditions.Guard guard) throws IOException {
+        return analyze(server, modJar, guard, true).mixins();
+    }
+
+    static List<Missing> scanPlugin(Server server, Path pluginJar, MixinConditions.Guard guard) throws IOException {
+        return analyze(server, pluginJar, guard, true).plugin();
+    }
+
+    static Analysis analyze(Server server, Path jar, MixinConditions.Guard guard, boolean registered)
+            throws IOException {
         Map<String, ClassNode> classes = new LinkedHashMap<>();
+        Set<String> names = new HashSet<>();
         Map<String, ClassNode> mixins;
-        try (JarFile mod = new JarFile(modJar.toFile(), false)) {
-            for (JarEntry entry : Collections.list(mod.entries())) {
-                if (!entry.isDirectory()
-                        && entry.getName().endsWith(".class")
-                        && !entry.getName().startsWith("META-INF/")) {
-                    ClassNode node = JarUtil.classNode(JarUtil.bytes(mod, entry.getName()));
+        try (JarFile file = new JarFile(jar.toFile(), false)) {
+            for (JarEntry entry : Collections.list(file.entries())) {
+                String entryName = entry.getName();
+                if (!entry.isDirectory() && entryName.endsWith(".class") && !entryName.startsWith("META-INF/")) {
+                    ClassNode node = JarUtil.classNode(JarUtil.bytes(file, entryName));
+                    names.add(entryName.substring(0, entryName.length() - ".class".length()));
+                    names.add(node.name);
                     classes.put(node.name, node);
                 }
             }
-            mixins = Fingerprints.mixins(mod, modJar);
+            mixins = Fingerprints.mixins(file, jar);
         }
-        Set<String> applicable = MixinConditions.applicable(mixins, guard);
-        Predicate<String> applied = name -> !mixins.containsKey(name) || applicable.contains(name);
         Map<String, ClassNode> applying = new LinkedHashMap<>();
+        for (String name : MixinConditions.applicable(mixins, guard)) {
+            applying.put(name, MixinConditions.applying(mixins.get(name), guard));
+        }
+        Map<String, Map<String, Set<String>>> added = added(applying);
+        List<Missing> mixinMissing = new ArrayList<>();
+        applying.forEach((name, mixin) -> shadows(server, name, mixin, added, mixinMissing));
+        applying.forEach((name, node) -> uses(server, name, node, names, added, "call", mixinMissing, null));
+        Map<String, Map<String, Set<String>>> pluginAdded = registered ? added : Map.of();
+        List<Missing> missing = new ArrayList<>();
+        for (ClassNode node : classes.values()) {
+            String className = node.name.replace('/', '.');
+            if (mixins.containsKey(className) || !guard.passes(node.invisibleAnnotations, node.visibleAnnotations)) {
+                continue;
+            }
+            Map<String, ClassNode> lambdas = new LinkedHashMap<>();
+            uses(
+                    server,
+                    className,
+                    MixinConditions.applying(node, guard),
+                    classes.keySet(),
+                    pluginAdded,
+                    "use",
+                    missing,
+                    lambdas);
+            if (!hytale(server, node.name)) {
+                if ((node.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_INTERFACE)) == 0) {
+                    unimplemented(server, classes, node, className, true, missing);
+                }
+                for (ClassNode lambda : lambdas.values()) {
+                    unimplemented(server, classes, lambda, className, false, missing);
+                }
+            }
+        }
+        return new Analysis(mixinMissing, missing.stream().distinct().toList());
+    }
+
+    private static Map<String, Map<String, Set<String>>> added(Map<String, ClassNode> applying) {
         Map<String, Map<String, Set<String>>> added = new HashMap<>();
-        for (String name : applicable) {
-            ClassNode mixin = MixinConditions.applying(mixins.get(name), guard, applied);
-            applying.put(name, mixin);
+        applying.forEach((name, mixin) -> {
             for (String target : MixinTargets.mixinTargets(mixin)) {
                 Map<String, Set<String>> members = added.computeIfAbsent(target, key -> new HashMap<>());
                 for (MethodNode method : mixin.methods) {
@@ -144,60 +187,244 @@ final class CallCheck {
                     }
                 }
             }
+        });
+        return added;
+    }
+
+    private static void uses(
+            Server server,
+            String user,
+            ClassNode node,
+            Set<String> names,
+            Map<String, Map<String, Set<String>>> added,
+            String kind,
+            List<Missing> missing,
+            Map<String, ClassNode> lambdas) {
+        Set<String> found = new TreeSet<>();
+        List<String> types = new ArrayList<>();
+        if (node.superName != null) {
+            types.add(node.superName);
         }
-        List<Missing> missing = new ArrayList<>();
-        applying.forEach((name, mixin) -> shadows(server, name, mixin, added, missing));
-        for (ClassNode node : classes.values()) {
-            String className = node.name.replace('/', '.');
-            boolean mixin = mixins.containsKey(className);
-            if (mixin
-                    ? !applicable.contains(className)
-                    : !MixinConditions.applies(node.invisibleAnnotations, node.visibleAnnotations, guard, applied)) {
-                continue;
-            }
-            Set<String> found = new TreeSet<>();
-            List<String> types = new ArrayList<>();
-            if (node.superName != null) {
-                types.add(node.superName);
-            }
-            types.addAll(node.interfaces);
-            for (MethodNode method : node.methods) {
-                if (!MixinConditions.applies(method.invisibleAnnotations, method.visibleAnnotations, guard, applied)) {
-                    continue;
+        types.addAll(node.interfaces);
+        for (MethodNode method : node.methods) {
+            for (TryCatchBlockNode block : method.tryCatchBlocks) {
+                if (block.type != null) {
+                    types.add(block.type);
                 }
-                for (TryCatchBlockNode block : method.tryCatchBlocks) {
-                    if (block.type != null) {
-                        types.add(block.type);
+            }
+            for (AbstractInsnNode insn : method.instructions) {
+                references(insn, types, found, names, added, server);
+                ClassNode lambda = lambdas == null ? null : lambda(insn);
+                if (lambda != null) {
+                    lambdas.putIfAbsent(
+                            lambda.interfaces + " "
+                                    + lambda.methods.stream()
+                                            .map(made -> made.desc)
+                                            .toList(),
+                            lambda);
+                }
+            }
+        }
+        for (FieldNode field : node.fields) {
+            addType(Type.getType(field.desc), types);
+        }
+        for (String type : types) {
+            if (!names.contains(type) && server.owns(type) && !server.present(type)) {
+                found.add(type);
+            }
+        }
+        for (String reference : found) {
+            int split = reference.indexOf(' ');
+            missing.add(
+                    split < 0
+                            ? new Missing(user, reference.replace('/', '.'), null, kind)
+                            : new Missing(
+                                    user,
+                                    reference.substring(0, split).replace('/', '.'),
+                                    reference.substring(split + 1),
+                                    kind));
+        }
+    }
+
+    private static ClassNode lambda(AbstractInsnNode insn) {
+        if (!(insn instanceof InvokeDynamicInsnNode dynamic)
+                || !LAMBDA_FACTORY.equals(dynamic.bsm.getOwner())
+                || dynamic.bsmArgs.length < 1
+                || !(dynamic.bsmArgs[0] instanceof Type sam)
+                || sam.getSort() != Type.METHOD) {
+            return null;
+        }
+        Type made = Type.getReturnType(dynamic.desc);
+        if (made.getSort() != Type.OBJECT) {
+            return null;
+        }
+        ClassNode lambda = new ClassNode();
+        lambda.access = Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL;
+        lambda.name = made.getInternalName() + "$lambda";
+        lambda.superName = "java/lang/Object";
+        lambda.interfaces.add(made.getInternalName());
+        List<Type> methods = new ArrayList<>(List.of(sam));
+        if (dynamic.bsm.getName().equals("altMetafactory")
+                && dynamic.bsmArgs.length > 3
+                && dynamic.bsmArgs[3] instanceof Integer flags) {
+            int index = 4;
+            if ((flags & LambdaMetafactory.FLAG_MARKERS) != 0
+                    && index < dynamic.bsmArgs.length
+                    && dynamic.bsmArgs[index] instanceof Integer count) {
+                for (int i = 1; i <= count && index + i < dynamic.bsmArgs.length; i++) {
+                    if (dynamic.bsmArgs[index + i] instanceof Type marker) {
+                        lambda.interfaces.add(marker.getInternalName());
                     }
                 }
-                for (AbstractInsnNode insn : method.instructions) {
-                    references(insn, types, found, classes, added, server);
-                }
+                index += 1 + count;
             }
-            for (FieldNode field : node.fields) {
-                if (MixinConditions.applies(field.invisibleAnnotations, field.visibleAnnotations, guard, applied)) {
-                    addType(Type.getType(field.desc), types);
+            if ((flags & LambdaMetafactory.FLAG_BRIDGES) != 0
+                    && index < dynamic.bsmArgs.length
+                    && dynamic.bsmArgs[index] instanceof Integer count) {
+                for (int i = 1; i <= count && index + i < dynamic.bsmArgs.length; i++) {
+                    if (dynamic.bsmArgs[index + i] instanceof Type bridge) {
+                        methods.add(bridge);
+                    }
                 }
-            }
-            for (String type : types) {
-                if (!classes.containsKey(type) && server.owns(type) && !server.present(type)) {
-                    found.add(type);
-                }
-            }
-            for (String reference : found) {
-                int split = reference.indexOf(' ');
-                missing.add(
-                        split < 0
-                                ? new Missing(className, mixin, reference.replace('/', '.'), null, "call")
-                                : new Missing(
-                                        className,
-                                        mixin,
-                                        reference.substring(0, split).replace('/', '.'),
-                                        reference.substring(split + 1),
-                                        "call"));
             }
         }
-        return missing;
+        for (Type method : methods) {
+            lambda.methods.add(new MethodNode(Opcodes.ACC_PUBLIC, dynamic.name, method.getDescriptor(), null, null));
+        }
+        return lambda;
+    }
+
+    private static boolean hytale(Server server, String name) {
+        return server.owns(name) && server.present(name);
+    }
+
+    private static ClassNode type(Server server, Map<String, ClassNode> classes, String name) {
+        if (hytale(server, name)) {
+            return server.node(name);
+        }
+        ClassNode local = classes.get(name);
+        return local != null ? local : server.node(name);
+    }
+
+    private static boolean supertypes(
+            Server server, Map<String, ClassNode> classes, ClassNode node, Map<String, ClassNode> all) {
+        if (all.putIfAbsent(node.name, node) != null) {
+            return true;
+        }
+        List<String> parents = new ArrayList<>(node.interfaces);
+        if (node.superName != null) {
+            parents.addFirst(node.superName);
+        }
+        for (String parent : parents) {
+            if (all.containsKey(parent)) {
+                continue;
+            }
+            ClassNode type = type(server, classes, parent);
+            if (type == null || !supertypes(server, classes, type, all)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void unimplemented(
+            Server server,
+            Map<String, ClassNode> classes,
+            ClassNode node,
+            String user,
+            boolean orphans,
+            List<Missing> missing) {
+        Map<String, ClassNode> all = new LinkedHashMap<>();
+        if (!supertypes(server, classes, node, all)) {
+            return;
+        }
+        Set<String> seen = new HashSet<>();
+        for (ClassNode type : all.values()) {
+            if (type == node || !hytale(server, type.name)) {
+                continue;
+            }
+            for (MethodNode required : type.methods) {
+                if ((required.access & Opcodes.ACC_ABSTRACT) == 0
+                        || (required.access & Opcodes.ACC_STATIC) != 0
+                        || !seen.add(required.name + required.desc)
+                        || implemented(all, node, required.name, required.desc)) {
+                    continue;
+                }
+                missing.add(new Missing(user, type.name.replace('/', '.'), required.name + required.desc, "implement"));
+                if (orphans) {
+                    orphaned(server, all, node, required, user, seen, missing);
+                }
+            }
+        }
+    }
+
+    private static void orphaned(
+            Server server,
+            Map<String, ClassNode> all,
+            ClassNode node,
+            MethodNode required,
+            String user,
+            Set<String> seen,
+            List<Missing> missing) {
+        for (ClassNode type = node;
+                type != null && !hytale(server, type.name);
+                type = type.superName == null ? null : all.get(type.superName)) {
+            for (MethodNode method : type.methods) {
+                if (method.name.equals(required.name)
+                        && !method.desc.equals(required.desc)
+                        && (method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE | Opcodes.ACC_SYNTHETIC)) == 0
+                        && seen.add(type.name + " " + method.name + method.desc)
+                        && all.values().stream()
+                                .noneMatch(other -> hytale(server, other.name)
+                                        && declared(other, method.name, method.desc) != null)) {
+                    missing.add(new Missing(user, type.name.replace('/', '.'), method.name + method.desc, "override"));
+                }
+            }
+        }
+    }
+
+    private static MethodNode declared(ClassNode type, String name, String desc) {
+        for (MethodNode method : type.methods) {
+            if (method.name.equals(name)
+                    && method.desc.equals(desc)
+                    && (method.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0) {
+                return method;
+            }
+        }
+        return null;
+    }
+
+    private static boolean implemented(Map<String, ClassNode> all, ClassNode node, String name, String desc) {
+        for (ClassNode type = node; type != null; type = type.superName == null ? null : all.get(type.superName)) {
+            MethodNode method = declared(type, name, desc);
+            if (method != null) {
+                return (method.access & Opcodes.ACC_ABSTRACT) == 0;
+            }
+        }
+        List<ClassNode> declaring = new ArrayList<>();
+        for (ClassNode type : all.values()) {
+            if ((type.access & Opcodes.ACC_INTERFACE) != 0 && declared(type, name, desc) != null) {
+                declaring.add(type);
+            }
+        }
+        for (ClassNode type : declaring) {
+            if ((declared(type, name, desc).access & Opcodes.ACC_ABSTRACT) == 0
+                    && declaring.stream()
+                            .noneMatch(other -> other != type && extendsInterface(all, other, type.name))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean extendsInterface(Map<String, ClassNode> all, ClassNode type, String name) {
+        for (String parent : type.interfaces) {
+            ClassNode node = all.get(parent);
+            if (parent.equals(name) || (node != null && extendsInterface(all, node, name))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static AnnotationNode shadow(List<AnnotationNode> annotations) {
@@ -236,8 +463,7 @@ final class CallCheck {
                             || supplied(members, alias + ":" + field.desc, name);
                 }
                 if (!found) {
-                    missing.add(
-                            new Missing(name, true, target.replace('/', '.'), field.name + ":" + field.desc, "shadow"));
+                    missing.add(new Missing(name, target.replace('/', '.'), field.name + ":" + field.desc, "shadow"));
                 }
             }
             for (MethodNode method : mixin.methods) {
@@ -256,7 +482,7 @@ final class CallCheck {
                             || supplied(members, alias + method.desc, name);
                 }
                 if (!found) {
-                    missing.add(new Missing(name, true, target.replace('/', '.'), methodName + method.desc, "shadow"));
+                    missing.add(new Missing(name, target.replace('/', '.'), methodName + method.desc, "shadow"));
                 }
             }
         }
@@ -281,7 +507,7 @@ final class CallCheck {
             AbstractInsnNode insn,
             List<String> types,
             Set<String> found,
-            Map<String, ClassNode> classes,
+            Set<String> classes,
             Map<String, Map<String, Set<String>>> added,
             Server server) {
         List<Handle> handles = new ArrayList<>();
@@ -310,7 +536,7 @@ final class CallCheck {
                 addType(Type.getType(owner), types);
                 continue;
             }
-            if (classes.containsKey(owner) || !server.owns(owner)) {
+            if (classes.contains(owner) || !server.owns(owner)) {
                 continue;
             }
             if (!server.present(owner)) {

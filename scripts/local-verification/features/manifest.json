@@ -1,0 +1,7 @@
+{
+  "Group": "LocalVerification",
+  "Name": "Features",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.features"],
+  "Mixins": ["features.mixins.json", "core.mixins.json", "structure.mixins.json", "extras.mixins.json"]
+}

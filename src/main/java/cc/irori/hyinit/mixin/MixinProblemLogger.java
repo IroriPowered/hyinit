@@ -1,6 +1,7 @@
 package cc.irori.hyinit.mixin;
 
 import cc.irori.hyinit.HyinitLogger;
+import cc.irori.hyinit.LoaderDiagnostics;
 import cc.irori.hyinit.shared.DiagnosticsStore;
 import java.util.ArrayList;
 import java.util.List;
@@ -152,7 +153,7 @@ public final class MixinProblemLogger implements ILogger {
             return;
         }
         String text = message == null || message.isBlank() ? cause.toString() : message;
-        DiagnosticsStore.addLoggedProblem(problemLevel, text, source(text, params, cause), cause);
+        LoaderDiagnostics.WRITER.addLoggedProblem(problemLevel, text, source(text, params, cause), cause);
     }
 
     private static String source(String message, Object[] params, Throwable cause) {

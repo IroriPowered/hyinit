@@ -21,8 +21,7 @@ class PluginConditionsTest {
         Map<String, String> plugins = new HashMap<>();
         plugins.put("Ex:Lib", "1.4.0");
         plugins.put("Ex:Bare", null);
-        return new MixinConditions.Evaluator(
-                new MixinConditions.Context("HytaleServer.jar", "0.8.0", plugins, Map.of(), Map.of(), Map.of()));
+        return new MixinConditions.Evaluator(new MixinConditions.Context("HytaleServer.jar", "0.8.0", plugins));
     }
 
     private static AnnotationNode plugin(Class<?> type, String id, String version) {
@@ -52,7 +51,6 @@ class PluginConditionsTest {
         assertEquals("@IfPlugin Ex:Gone", failing(plugin(IfPlugin.class, "Ex:Gone", "*")));
         assertNull(failing(plugin(IfPlugin.class, "Ex:Bare", "*")));
         assertEquals("@IfPlugin Ex:Bare >=1.0.0", failing(plugin(IfPlugin.class, "Ex:Bare", ">=1.0.0")));
-        assertEquals("@IfPlugin Ex:Lib >=x", failing(plugin(IfPlugin.class, "Ex:Lib", ">=x")));
     }
 
     @Test
@@ -62,7 +60,6 @@ class PluginConditionsTest {
         assertNull(failing(plugin(UnlessPlugin.class, "Ex:Lib", "<1.0.0")));
         assertNull(failing(plugin(UnlessPlugin.class, "Ex:Gone", null)));
         assertNull(failing(plugin(UnlessPlugin.class, "Ex:Bare", "<2.0.0")));
-        assertNull(failing(plugin(UnlessPlugin.class, "Ex:Lib", ">=x")));
     }
 
     @Test

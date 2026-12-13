@@ -9,8 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import cc.irori.hyinit.mixin.MixinConditions;
 import cc.irori.hyinit.util.VersionRange;
 import java.io.IOException;
+import java.lang.invoke.LambdaMetafactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,7 +41,6 @@ import org.objectweb.asm.tree.TypeInsnNode;
 class CallCheckTest {
 
     private static final String IF_HYTALE = "Lcc/irori/hyinit/api/IfHytale;";
-    private static final String IF_MIXIN = "Lcc/irori/hyinit/api/IfMixin;";
     private static final String SHADOW = "Lorg/spongepowered/asm/mixin/Shadow;";
 
     @TempDir
@@ -141,12 +142,13 @@ class CallCheckTest {
         skipped.visitAnnotation(IF_HYTALE, false).visit("value", "<0.8.0");
         method(skipped, "legacy", call("example/Target", "skippedGone", "()V"));
 
-        ClassNode plain = type("mod/Plain", "example/GoneBase");
-        plain.fields.add(new FieldNode(Opcodes.ACC_PRIVATE, "list", "[[Lexample/GoneField;", null, null));
+        ClassNode refs = mixin("mod/MixinRefs", "example.Target");
+        refs.superName = "example/GoneBase";
+        refs.fields.add(new FieldNode(Opcodes.ACC_PRIVATE, "list", "[[Lexample/GoneField;", null, null));
         LabelNode start = new LabelNode();
         LabelNode end = new LabelNode();
         MethodNode run = method(
-                plain,
+                refs,
                 "run",
                 start,
                 new FieldInsnNode(Opcodes.GETSTATIC, "example/Target", "flag", "Z"),
@@ -165,23 +167,23 @@ class CallCheckTest {
                         Type.getObjectType("example/GoneArgument")),
                 end);
         run.tryCatchBlocks.add(new TryCatchBlockNode(start, end, end, "example/GoneException"));
-        method(plain, "old", call("example/Target", "oldGone", "()V"))
+        method(refs, "old", call("example/Target", "oldGone", "()V"))
                 .visitAnnotation(IF_HYTALE, false)
                 .visit("value", "<0.8.0");
+
+        ClassNode plain = type("mod/Plain", "example/GoneBase");
+        method(plain, "run", call("example/Target", "plainGone", "()V"));
 
         ClassNode oldOnly = type("mod/OldOnly", "java/lang/Object");
         oldOnly.visitAnnotation(IF_HYTALE, false).visit("value", "<0.8.0");
         method(oldOnly, "run", call("example/Target", "classGone", "()V"));
 
-        ClassNode dependent = type("mod/Dependent", "java/lang/Object");
-        dependent.visitAnnotation(IF_MIXIN, false).visitArray("value").visit(null, "mod.MixinSkipped");
-        method(dependent, "run", call("example/Target", "dependentGone", "()V"));
-
-        Map<String, byte[]> entries = classes(applied, skipped, plain, oldOnly, dependent);
+        Map<String, byte[]> entries = classes(applied, skipped, refs, plain, oldOnly);
         entries.put("manifest.json", "{\"Mixins\":[\"mod.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
         entries.put(
                 "mod.mixins.json",
-                "{\"package\":\"mod\",\"mixins\":[\"MixinTarget\",\"MixinSkipped\"]}".getBytes(StandardCharsets.UTF_8));
+                "{\"package\":\"mod\",\"mixins\":[\"MixinTarget\",\"MixinSkipped\",\"MixinRefs\"]}"
+                        .getBytes(StandardCharsets.UTF_8));
         entries.put("META-INF/versions/25/example/Ignored.class", bytes(type("example/Ignored", "example/GoneMeta")));
         mod = jar(root.resolve("mod.jar"), entries);
     }
@@ -190,20 +192,20 @@ class CallCheckTest {
     void reportsEveryKindOfMissingReferenceOnce() throws IOException {
         assertEquals(
                 Set.of(
-                        new CallCheck.Missing("mod.MixinTarget", true, "example.Target", "gone()V", "call"),
-                        new CallCheck.Missing("mod.MixinTarget", true, "example.Child", "run()I", "call"),
-                        new CallCheck.Missing("mod.MixinTarget", true, "example.Child", "count()V", "call"),
-                        new CallCheck.Missing("mod.MixinTarget", true, "example.Child", "run:I", "call"),
-                        new CallCheck.Missing("mod.MixinTarget", true, "example.Target", "count:J", "call"),
-                        new CallCheck.Missing("mod.MixinTarget", true, "example.Removed", null, "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.Target", "flag:Z", "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.Target", "legacy()V", "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.Target", "lambdaGone()V", "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.GoneBase", null, "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.GoneField", null, "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.GoneConstant", null, "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.GoneArgument", null, "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.GoneException", null, "call")),
+                        new CallCheck.Missing("mod.MixinTarget", "example.Target", "gone()V", "call"),
+                        new CallCheck.Missing("mod.MixinTarget", "example.Child", "run()I", "call"),
+                        new CallCheck.Missing("mod.MixinTarget", "example.Child", "count()V", "call"),
+                        new CallCheck.Missing("mod.MixinTarget", "example.Child", "run:I", "call"),
+                        new CallCheck.Missing("mod.MixinTarget", "example.Target", "count:J", "call"),
+                        new CallCheck.Missing("mod.MixinTarget", "example.Removed", null, "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.Target", "flag:Z", "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.Target", "legacy()V", "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.Target", "lambdaGone()V", "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.GoneBase", null, "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.GoneField", null, "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.GoneConstant", null, "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.GoneArgument", null, "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.GoneException", null, "call")),
                 scan("0.8.0"));
     }
 
@@ -216,16 +218,13 @@ class CallCheckTest {
         onlyOlder.removeAll(newer);
         assertEquals(
                 Set.of(
-                        new CallCheck.Missing("mod.MixinSkipped", true, "example.Target", "skippedGone()V", "call"),
-                        new CallCheck.Missing("mod.Plain", false, "example.Target", "oldGone()V", "call"),
-                        new CallCheck.Missing("mod.OldOnly", false, "example.Target", "classGone()V", "call"),
-                        new CallCheck.Missing("mod.Dependent", false, "example.Target", "dependentGone()V", "call")),
+                        new CallCheck.Missing("mod.MixinSkipped", "example.Target", "skippedGone()V", "call"),
+                        new CallCheck.Missing("mod.MixinRefs", "example.Target", "oldGone()V", "call")),
                 onlyOlder);
 
         Set<CallCheck.Missing> onlyNewer = new HashSet<>(newer);
         onlyNewer.removeAll(older);
-        assertEquals(
-                Set.of(new CallCheck.Missing("mod.Plain", false, "example.Target", "legacy()V", "call")), onlyNewer);
+        assertEquals(Set.of(new CallCheck.Missing("mod.MixinRefs", "example.Target", "legacy()V", "call")), onlyNewer);
     }
 
     private static AnnotationVisitor shadowField(ClassNode owner, String name, String desc) {
@@ -285,18 +284,205 @@ class CallCheckTest {
         mod = jar(root.resolve("shadow-mod.jar"), entries);
 
         Set<CallCheck.Missing> expected = Set.of(
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "count:J", "shadow"),
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "gone:I", "shadow"),
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "inherited:I", "shadow"),
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "both:Z", "shadow"),
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "vanished()V", "shadow"),
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "inheritedRun()V", "shadow"),
-                new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "prefixGone()V", "shadow"),
-                new CallCheck.Missing("mod.MixinSupplier", true, "example.Shadowed", "both:Z", "shadow"));
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "count:J", "shadow"),
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "gone:I", "shadow"),
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "inherited:I", "shadow"),
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "both:Z", "shadow"),
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "vanished()V", "shadow"),
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "inheritedRun()V", "shadow"),
+                new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "prefixGone()V", "shadow"),
+                new CallCheck.Missing("mod.MixinSupplier", "example.Shadowed", "both:Z", "shadow"));
         assertEquals(expected, scan("0.8.0"));
         Set<CallCheck.Missing> older = new HashSet<>(expected);
-        older.add(new CallCheck.Missing("mod.MixinShadows", true, "example.Shadowed", "legacy:Z", "shadow"));
+        older.add(new CallCheck.Missing("mod.MixinShadows", "example.Shadowed", "legacy:Z", "shadow"));
         assertEquals(older, scan("0.7.7"));
+    }
+
+    private Set<CallCheck.Missing> scanPlugin(String version) throws IOException {
+        try (CallCheck.Server jar = new CallCheck.Server(server)) {
+            List<CallCheck.Missing> found = CallCheck.scanPlugin(jar, mod, on(version));
+            Set<CallCheck.Missing> unique = new HashSet<>(found);
+            assertEquals(found.size(), unique.size(), found.toString());
+            return unique;
+        }
+    }
+
+    @Test
+    void pluginCodeIsCheckedWithoutTheListedMixinsAndWithItsConditions() throws IOException {
+        Set<CallCheck.Missing> newer = Set.of(
+                new CallCheck.Missing("mod.Plain", "example.GoneBase", null, "use"),
+                new CallCheck.Missing("mod.Plain", "example.Target", "plainGone()V", "use"));
+        assertEquals(newer, scanPlugin("0.8.0"));
+        Set<CallCheck.Missing> older = new HashSet<>(newer);
+        older.add(new CallCheck.Missing("mod.OldOnly", "example.Target", "classGone()V", "use"));
+        assertEquals(older, scanPlugin("0.7.7"));
+    }
+
+    @Test
+    void pluginCodeMayUseMembersThatItsOwnActiveMixinsAdd() throws IOException {
+        ClassNode target = type("example/Target", "java/lang/Object");
+        server = jar(root.resolve("added-server.jar"), classes(target));
+        ClassNode adds = mixin("mod/MixinAdds", "example.Target");
+        method(adds, "added");
+        ClassNode skipped = mixin("mod/MixinAddsOld", "example.Target");
+        skipped.visitAnnotation(IF_HYTALE, false).visit("value", "<0.8.0");
+        method(skipped, "addedOld");
+        ClassNode user = type("mod/User", "java/lang/Object");
+        method(user, "run", call("example/Target", "added", "()V"), call("example/Target", "addedOld", "()V"));
+        Map<String, byte[]> entries = classes(adds, skipped, user);
+        entries.put("manifest.json", "{\"Mixins\":[\"mod.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
+        entries.put(
+                "mod.mixins.json",
+                "{\"package\":\"mod\",\"mixins\":[\"MixinAdds\",\"MixinAddsOld\"]}".getBytes(StandardCharsets.UTF_8));
+        mod = jar(root.resolve("added-mod.jar"), entries);
+        assertEquals(
+                Set.of(new CallCheck.Missing("mod.User", "example.Target", "addedOld()V", "use")), scanPlugin("0.8.0"));
+        try (CallCheck.Server jar = new CallCheck.Server(server)) {
+            assertEquals(
+                    Set.of(
+                            new CallCheck.Missing("mod.User", "example.Target", "added()V", "use"),
+                            new CallCheck.Missing("mod.User", "example.Target", "addedOld()V", "use")),
+                    Set.copyOf(CallCheck.analyze(jar, mod, on("0.8.0"), false).plugin()));
+        }
+    }
+
+    private static ClassNode iface(String name, String... interfaces) {
+        ClassNode node = type(name, "java/lang/Object", interfaces);
+        node.access |= Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT;
+        return node;
+    }
+
+    private static void declare(ClassNode owner, int access, String name, String desc) {
+        owner.methods.add(new MethodNode(Opcodes.ACC_PUBLIC | access, name, desc, null, null));
+    }
+
+    private static final Handle METAFACTORY = new Handle(
+            Opcodes.H_INVOKESTATIC,
+            "java/lang/invoke/LambdaMetafactory",
+            "metafactory",
+            "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                    + "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;"
+                    + "Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
+            false);
+
+    private static InvokeDynamicInsnNode lambda(String name, String made, String desc) {
+        return new InvokeDynamicInsnNode(
+                name,
+                "()L" + made + ";",
+                METAFACTORY,
+                Type.getMethodType(desc),
+                new Handle(Opcodes.H_INVOKESTATIC, "mod/Lambdas", "body", desc, false),
+                Type.getMethodType(desc));
+    }
+
+    private static InvokeDynamicInsnNode alternative(String made, String desc, String marker, String bridge) {
+        InvokeDynamicInsnNode plain = lambda("size", made, desc);
+        List<Object> arguments = new ArrayList<>(List.of(plain.bsmArgs));
+        arguments.add(LambdaMetafactory.FLAG_MARKERS | (bridge == null ? 0 : LambdaMetafactory.FLAG_BRIDGES));
+        arguments.add(1);
+        arguments.add(Type.getObjectType(marker));
+        if (bridge != null) {
+            arguments.add(1);
+            arguments.add(Type.getMethodType(bridge));
+        }
+        return new InvokeDynamicInsnNode(
+                plain.name,
+                plain.desc,
+                new Handle(
+                        Opcodes.H_INVOKESTATIC,
+                        "java/lang/invoke/LambdaMetafactory",
+                        "altMetafactory",
+                        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                                + "[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;",
+                        false),
+                arguments.toArray());
+    }
+
+    @Test
+    void reportsHytaleAbstractMethodsThatPluginClassesAndLambdasDoNotImplement() throws IOException {
+        ClassNode gen = iface("example/Gen");
+        declare(gen, Opcodes.ACC_ABSTRACT, "generate", "(I)V");
+        declare(gen, 0, "helper", "()V");
+        ClassNode withDefault = iface("example/WithDefault", "example/Gen");
+        declare(withDefault, 0, "generate", "(I)V");
+        ClassNode reabstract = iface("example/Reabstract", "example/WithDefault");
+        declare(reabstract, Opcodes.ACC_ABSTRACT, "generate", "(I)V");
+        ClassNode sized = iface("example/Sized");
+        declare(sized, Opcodes.ACC_ABSTRACT, "size", "()I");
+        ClassNode base = type("example/Base", "java/lang/Object", "example/Gen");
+        base.access |= Opcodes.ACC_ABSTRACT;
+        declare(base, Opcodes.ACC_ABSTRACT, "base", "()V");
+        ClassNode marked = iface("example/Marked");
+        declare(marked, Opcodes.ACC_ABSTRACT, "mark", "()V");
+        ClassNode empty = iface("example/Empty");
+        ClassNode serverBundled = type("example/Bundled", "java/lang/Object", "example/Gen");
+        declare(serverBundled, 0, "generate", "(I)V");
+        server = jar(
+                root.resolve("hierarchy-server.jar"),
+                classes(gen, withDefault, reabstract, sized, base, marked, empty, serverBundled));
+
+        ClassNode renamed = type("mod/Renamed", "java/lang/Object", "example/Gen");
+        declare(renamed, 0, "generate", "(J)V");
+        ClassNode good = type("mod/Good", "java/lang/Object", "example/Gen");
+        declare(good, 0, "generate", "(I)V");
+        ClassNode partial = type("mod/Partial", "java/lang/Object", "example/Gen");
+        partial.access |= Opcodes.ACC_ABSTRACT;
+        ClassNode completed = type("mod/Completed", "mod/Partial");
+        declare(completed, 0, "generate", "(I)V");
+        ClassNode incomplete = type("mod/Incomplete", "mod/Partial");
+        ClassNode statics = type("mod/Statics", "java/lang/Object", "example/Gen");
+        declare(statics, Opcodes.ACC_STATIC, "generate", "(I)V");
+        ClassNode viaDefault = type("mod/ViaDefault", "java/lang/Object", "example/WithDefault");
+        ClassNode viaReabstract = type("mod/ViaReabstract", "java/lang/Object", "example/Reabstract");
+        ClassNode fromJdk = type("mod/FromJdk", "java/util/ArrayList", "example/Sized");
+        ClassNode unresolved = type("mod/Unresolved", "other/Lib", "example/Gen");
+        ClassNode subclass = type("mod/Subclass", "example/Base");
+        declare(subclass, 0, "generate", "(I)V");
+        ClassNode bundled = type("example/Bundled", "java/lang/Object", "example/Gen");
+        ClassNode older = type("mod/Older", "java/lang/Object", "example/Gen");
+        older.visitAnnotation(IF_HYTALE, false).visit("value", "<0.8.0");
+        ClassNode lambdas = type("mod/Lambdas", "java/lang/Object");
+        method(lambdas, "good", lambda("generate", "example/Gen", "(I)V"));
+        method(lambdas, "stale", lambda("generate", "example/Gen", "(J)V"));
+        method(lambdas, "bridged", alternative("example/Sized", "()J", "example/Empty", "()I"));
+        method(lambdas, "marked", alternative("example/Sized", "()I", "example/Marked", null));
+        ClassNode mixinGen = mixin("mod/MixinGen", "example.Bundled");
+        mixinGen.interfaces.add("example/Gen");
+        Map<String, byte[]> entries = classes(
+                renamed,
+                good,
+                partial,
+                completed,
+                incomplete,
+                statics,
+                viaDefault,
+                viaReabstract,
+                fromJdk,
+                unresolved,
+                subclass,
+                older,
+                lambdas,
+                bundled,
+                mixinGen);
+        entries.put("manifest.json", "{\"Mixins\":[\"mod.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
+        entries.put(
+                "mod.mixins.json", "{\"package\":\"mod\",\"mixins\":[\"MixinGen\"]}".getBytes(StandardCharsets.UTF_8));
+        mod = jar(root.resolve("hierarchy-mod.jar"), entries);
+
+        Set<CallCheck.Missing> expected = Set.of(
+                new CallCheck.Missing("mod.Renamed", "example.Gen", "generate(I)V", "implement"),
+                new CallCheck.Missing("mod.Renamed", "mod.Renamed", "generate(J)V", "override"),
+                new CallCheck.Missing("mod.Incomplete", "example.Gen", "generate(I)V", "implement"),
+                new CallCheck.Missing("mod.Statics", "example.Gen", "generate(I)V", "implement"),
+                new CallCheck.Missing("mod.ViaReabstract", "example.Reabstract", "generate(I)V", "implement"),
+                new CallCheck.Missing("mod.Subclass", "example.Base", "base()V", "implement"),
+                new CallCheck.Missing("mod.Lambdas", "example.Gen", "generate(I)V", "implement"),
+                new CallCheck.Missing("mod.Lambdas", "example.Marked", "mark()V", "implement"));
+        assertEquals(expected, scanPlugin("0.8.0"));
+        Set<CallCheck.Missing> older077 = new HashSet<>(expected);
+        older077.add(new CallCheck.Missing("mod.Older", "example.Gen", "generate(I)V", "implement"));
+        assertEquals(older077, scanPlugin("0.7.7"));
+        assertEquals(Set.of(), scan("0.8.0"));
     }
 
     @Test

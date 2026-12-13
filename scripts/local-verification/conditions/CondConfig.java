@@ -16,7 +16,7 @@ public final class CondConfig implements IMixinConfigPlugin {
             Files.writeString(Path.of("startup-configs.txt"), mixinPackage + "\n",
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             Files.writeString(Path.of("diagnostics-api.txt"), HyinitDiagnostics.hytaleVersion() + " "
-                    + HyinitDiagnostics.hytaleVersionMatches(">=0.0.1-pre.1") + " "
+                    + HyinitDiagnostics.hytaleVersionMatches(">=0.0.1-pre.1 || >=0.9.0-0") + " "
                     + HyinitDiagnostics.hytaleVersionMatches("<0.1.0") + " "
                     + HyinitDiagnostics.mixinApplied(mixinPackage + ".MixinCondApplied") + " "
                     + HyinitDiagnostics.mixinApplied(mixinPackage + ".MixinCondSkipped") + "\n");

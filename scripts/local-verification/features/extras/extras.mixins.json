@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "local.hyinit.features.extras.mixin",
+  "mixins": [
+    "ExtrasArrayUtilMixin",
+    "ExtrasBitUtilMixin",
+    "ExtrasExceptionUtilMixin",
+    "ExtrasListUtilMixin",
+    "ExtrasMapUtilShareA",
+    "ExtrasMapUtilShareB",
+    "ExtrasNetworkUtilMixin",
+    "ExtrasStringCompareMixin"
+  ],
+  "injectors": {"defaultRequire": 1},
+  "mixinextras": {"minVersion": "0.5.0"}
+}

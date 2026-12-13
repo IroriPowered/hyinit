@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_21",
+  "package": "local.hyinit.structure.priob.mixin",
+  "mixinPriority": 900,
+  "mixins": ["PrioBMixin"],
+  "injectors": {"defaultRequire": 1}
+}

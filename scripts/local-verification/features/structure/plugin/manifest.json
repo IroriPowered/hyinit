@@ -1,0 +1,7 @@
+{
+  "Group": "LocalVerification",
+  "Name": "StructurePlugin",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.structure.plugin"],
+  "Mixins": ["structure-plugin.mixins.json"]
+}

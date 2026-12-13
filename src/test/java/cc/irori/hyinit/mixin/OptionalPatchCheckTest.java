@@ -1,6 +1,7 @@
 package cc.irori.hyinit.mixin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ class OptionalPatchCheckTest {
 
     private static final String LATE_MAIN = "com/hypixel/hytale/LateMain";
     private static final String HYTALE_SERVER = "com/hypixel/hytale/server/core/HytaleServer";
+    private static final String HANDLER = "com/hypixel/hytale/logger/backend/HytaleUncaughtExceptionHandler";
 
     private static ClassNode target(String name, String method, String... calls) {
         ClassNode node = new ClassNode();
@@ -39,31 +41,43 @@ class OptionalPatchCheckTest {
                 LATE_MAIN,
                 "lateMain",
                 "handler$zza000$hyinit$enableLoggerDelegate",
-                "handler$zza001$hyinit$blameCrashes",
-                "handler$zza002$hyinit$replayStartupLines");
+                "handler$zza001$hyinit$replayStartupLines");
         assertEquals(List.of(), missing(lateMain));
-        ClassNode server = target(HYTALE_SERVER, "<init>", "hyinit$treatAsModded");
-        assertEquals(List.of(), missing(server));
     }
 
     @Test
     void eachMissingHandlerIsReported() {
         ClassNode lateMain = target(LATE_MAIN, "lateMain", "handler$zza000$hyinit$enableLoggerDelegate");
-        assertEquals(List.of("hyinit$blameCrashes", "hyinit$replayStartupLines"), missing(lateMain));
-        ClassNode bare = target(LATE_MAIN, "lateMain");
-        assertEquals(
-                List.of("hyinit$enableLoggerDelegate", "hyinit$blameCrashes", "hyinit$replayStartupLines"),
-                missing(bare));
+        assertEquals(List.of("hyinit$replayStartupLines"), missing(lateMain));
+        assertEquals(List.of("hyinit$startCommonPool", "hyinit$blameCrashes"), missing(target(HANDLER, "setup")));
     }
 
     @Test
-    void handlerCalledFromAnotherMethodDoesNotCount() {
-        ClassNode server = target(HYTALE_SERVER, "start", "modifyExpressionValue$zza000$hyinit$treatAsModded");
-        assertEquals(List.of("hyinit$treatAsModded"), missing(server));
+    void aHandlerInABodyThatAnotherMixinMovedStillCounts() {
+        ClassNode thread = target(
+                "com/hypixel/hytale/server/core/util/thread/TickingThread",
+                "wrapped$run",
+                "handler$zza000$hyinit$blameCrash");
+        assertEquals(List.of(), missing(thread));
     }
 
     @Test
-    void otherClassesAreIgnored() {
-        assertEquals(List.of(), missing(target("com/hypixel/hytale/Main", "main")));
+    void aMissedSentryPatchIsReportedAsAnError() {
+        assertEquals(List.of("hyinit$treatAsModded"), missing(target(HYTALE_SERVER, "<init>")));
+        assertEquals(List.of(), missing(target(HYTALE_SERVER, "<init>", "hyinit$treatAsModded")));
+        assertTrue(OptionalPatchCheck.missing(target(HYTALE_SERVER, "<init>"))
+                .getFirst()
+                .error());
+    }
+
+    @Test
+    void commonPoolPatchIsCheckedOnTheLoggerThatCallsTheHandler() {
+        ClassNode logger = target("com/hypixel/hytale/logger/HytaleLogger", "<clinit>");
+        logger.methods
+                .getFirst()
+                .instructions
+                .insert(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER, "setup", "()V", false));
+        assertEquals(List.of(), missing(logger));
+        assertEquals(List.of("setup"), missing(target("com/hypixel/hytale/logger/HytaleLogger", "<clinit>")));
     }
 }

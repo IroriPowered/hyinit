@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -66,7 +65,6 @@ public final class DiagnosticsStore {
 
     private static final LongAdder CLASSES_TRANSFORMED = new LongAdder();
     private static final LongAdder TRANSFORM_NANOS = new LongAdder();
-    private static final Map<String, LongAdder> APPLY_NANOS = new ConcurrentHashMap<>();
 
     private static final Map<String, Map<String, List<MethodRecord>>> METHODS = new ConcurrentHashMap<>();
     private static final Map<MethodOrigin, MethodOrigin> ORIGINS = new ConcurrentHashMap<>();
@@ -98,7 +96,7 @@ public final class DiagnosticsStore {
         }
     }
 
-    public static void setLaunch(
+    static void setLaunch(
             String hyinitVersion,
             String launchMode,
             String mixinVersion,
@@ -111,7 +109,7 @@ public final class DiagnosticsStore {
         DiagnosticsStore.fabricMixinVersion = fabricMixinVersion;
     }
 
-    public static void addKnownPaths(Collection<Path> paths) {
+    static void addKnownPaths(Collection<Path> paths) {
         synchronized (DiagnosticsStore.class) {
             List<String> known = new ArrayList<>(knownPaths);
             for (Path path : paths) {
@@ -127,7 +125,7 @@ public final class DiagnosticsStore {
         }
     }
 
-    public static void setHytaleVersion(String version) {
+    static void setHytaleVersion(String version) {
         hytaleVersion = version;
     }
 
@@ -135,7 +133,7 @@ public final class DiagnosticsStore {
         return hytaleVersion;
     }
 
-    public static void setAppliedMixins(Predicate<String> applied) {
+    static void setAppliedMixins(Predicate<String> applied) {
         appliedMixins = applied;
     }
 
@@ -143,45 +141,65 @@ public final class DiagnosticsStore {
         return appliedMixins.test(mixin);
     }
 
-    public static void setConditionSkips(List<Map<String, Object>> list) {
+    static void setConditionSkips(List<Map<String, Object>> list) {
         conditionSkips = freezeList(list);
     }
 
     @SuppressWarnings("unchecked")
-    public static void setChangedTargets(
-            List<? extends Map<String, ?>> changes, List<? extends Map<String, ?>> checks) {
+    static void setChangedTargets(List<? extends Map<String, ?>> changes, List<? extends Map<String, ?>> checks) {
         changedTargets = freezeList((List<Map<String, Object>>) changes);
         fingerprintChecks = freezeList((List<Map<String, Object>>) checks);
     }
 
-    public static void setSources(List<Map<String, Object>> list) {
+    static String comparedBaseline(String pluginId) {
+        String baseline = null;
+        for (Map<String, Object> check : fingerprintChecks) {
+            if (!pluginId.equals(check.get("pluginId"))) {
+                continue;
+            }
+            if (!"compared".equals(check.get("status"))
+                    || !"checked".equals(check.get("usedMembers"))
+                    || !(check.get("baseline") instanceof String compared)
+                    || (baseline != null && !baseline.equals(compared))) {
+                return null;
+            }
+            baseline = compared;
+        }
+        return baseline;
+    }
+
+    static Map<String, List<Map<String, String>>> changedMixins(String pluginId) {
+        Map<String, List<Map<String, String>>> changed = new LinkedHashMap<>();
+        for (Map<String, Object> change : changedTargets) {
+            if (!pluginId.equals(change.get("pluginId")) || !(change.get("mixin") instanceof String mixin)) {
+                continue;
+            }
+            Map<String, String> entry = new LinkedHashMap<>();
+            change.forEach((key, value) -> entry.put(key, value == null ? null : value.toString()));
+            changed.computeIfAbsent(mixin, key -> new ArrayList<>()).add(Collections.unmodifiableMap(entry));
+        }
+        changed.replaceAll((mixin, entries) -> List.copyOf(entries));
+        return Collections.unmodifiableMap(changed);
+    }
+
+    static void setSources(List<Map<String, Object>> list) {
         sources = freezeList(list);
     }
 
-    public static void setConfigs(List<Map<String, Object>> list) {
+    static void setConfigs(List<Map<String, Object>> list) {
         configs = freezeList(list);
     }
 
-    public static void setBootstrapMillis(long millis) {
+    static void setBootstrapMillis(long millis) {
         bootstrapMillis = millis;
     }
 
-    public static void addTransformation(long nanos) {
+    static void addTransformation(long nanos) {
         CLASSES_TRANSFORMED.increment();
         TRANSFORM_NANOS.add(nanos);
     }
 
-    public static void addApplyNanos(Collection<String> sources, long nanos) {
-        if (sources.isEmpty()) {
-            return;
-        }
-        long share = nanos / sources.size();
-        for (String source : sources) {
-            APPLY_NANOS.computeIfAbsent(source, key -> new LongAdder()).add(share);
-        }
-    }
-
-    public static void addProblem(String level, String message, String source, Throwable cause) {
+    static void addProblem(String level, String message, String source, Throwable cause) {
         RECORDED_CAUSES.addAll(causes(cause));
         if (PROBLEM_COUNT.incrementAndGet() > MAX_PROBLEMS) {
             PROBLEM_COUNT.decrementAndGet();
@@ -201,7 +219,7 @@ public final class DiagnosticsStore {
         PROBLEMS.add(Collections.unmodifiableMap(problem));
     }
 
-    public static void addLoggedProblem(String level, String message, String source, Throwable cause) {
+    static void addLoggedProblem(String level, String message, String source, Throwable cause) {
         for (Throwable known : causes(cause)) {
             if (RECORDED_CAUSES.contains(known) || ERROR.equals(level) && RETHROWN_CAUSES.contains(known)) {
                 return;
@@ -210,11 +228,11 @@ public final class DiagnosticsStore {
         addProblem(level, message, source, cause);
     }
 
-    public static void collectPrepareFailures() {
+    static void collectPrepareFailures() {
         collectingPrepareFailures = true;
     }
 
-    public static boolean addPrepareFailure(String jar, String config, String mixin, Throwable cause) {
+    static boolean addPrepareFailure(String jar, String config, String mixin, Throwable cause) {
         if (!collectingPrepareFailures) {
             return false;
         }
@@ -232,7 +250,7 @@ public final class DiagnosticsStore {
         return List.copyOf(PREPARE_FAILURES);
     }
 
-    public static void addSkippedMixin(String jar, String config, String mixin, String target) {
+    static void addSkippedMixin(String jar, String config, String mixin, String target) {
         Map<String, String> skipped = new LinkedHashMap<>();
         skipped.put("jar", jar);
         skipped.put("config", config);
@@ -245,19 +263,19 @@ public final class DiagnosticsStore {
         return List.copyOf(SKIPPED_MIXINS);
     }
 
-    public static void markRethrown(Throwable cause) {
+    static void markRethrown(Throwable cause) {
         if (cause != null) {
             RETHROWN_CAUSES.add(cause);
         }
     }
 
-    public static MethodOrigin origin(String mixin, String config, String source, String kind) {
+    static MethodOrigin origin(String mixin, String config, String source, String kind) {
         MethodOrigin origin = new MethodOrigin(mixin, config, withoutPaths(source), kind);
         MethodOrigin known = ORIGINS.putIfAbsent(origin, origin);
         return known == null ? origin : known;
     }
 
-    public static void recordMethods(String className, Map<String, List<MethodRecord>> methods) {
+    static void recordMethods(String className, Map<String, List<MethodRecord>> methods) {
         Map<String, List<MethodRecord>> copy = new LinkedHashMap<>();
         methods.forEach((method, overloads) -> copy.put(method, List.copyOf(overloads)));
         METHODS.put(className, Collections.unmodifiableMap(copy));
@@ -412,9 +430,6 @@ public final class DiagnosticsStore {
         snapshot.put("problemsOmitted", PROBLEMS_OMITTED.get());
         snapshot.put("classesTransformed", CLASSES_TRANSFORMED.sum());
         snapshot.put("transformNanos", TRANSFORM_NANOS.sum());
-        Map<String, Long> applyNanos = new TreeMap<>();
-        APPLY_NANOS.forEach((source, nanos) -> applyNanos.put(source, nanos.sum()));
-        snapshot.put("applyNanosBySource", Collections.unmodifiableMap(applyNanos));
         snapshot.put("mixinTargetClasses", (long) METHODS.size());
         long millis = bootstrapMillis;
         snapshot.put("bootstrapMillis", millis < 0 ? null : millis);

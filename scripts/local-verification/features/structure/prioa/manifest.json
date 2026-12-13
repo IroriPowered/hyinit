@@ -1,0 +1,7 @@
+{
+  "Group": "LocalVerification",
+  "Name": "StructurePrioA",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.structure.prioa"],
+  "Mixins": ["structure-prioa.mixins.json"]
+}

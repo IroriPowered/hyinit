@@ -1,0 +1,7 @@
+{
+  "Group": "LocalVerification",
+  "Name": "StructurePrioB",
+  "Version": "1.0.0",
+  "FixturePackages": ["local.hyinit.structure.priob"],
+  "Mixins": ["structure-priob.mixins.json"]
+}

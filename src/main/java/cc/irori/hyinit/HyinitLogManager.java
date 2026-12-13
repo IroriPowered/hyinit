@@ -1,52 +1,45 @@
 package cc.irori.hyinit;
 
-import cc.irori.hyinit.util.ReflectionUtil;
-import java.lang.reflect.Method;
 import java.util.logging.LogManager;
 import java.util.logging.Logger;
 
 public class HyinitLogManager extends LogManager {
 
-    private static HyinitLogManager instance;
-    private static volatile Delegate delegate;
-
-    public HyinitLogManager() {
-        instance = this;
-    }
+    private static volatile LogManager delegate;
 
     @Override
     public void reset() {
-        Delegate current = delegate;
+        LogManager current = delegate;
         if (current == null) {
             super.reset();
             return;
         }
-        ReflectionUtil.invokeMethod(current.reset(), current.manager());
+        current.reset();
     }
 
     @Override
     public Logger getLogger(String name) {
-        Delegate current = delegate;
+        LogManager current = delegate;
         if (current == null) {
             return super.getLogger(name);
         }
-        return (Logger) ReflectionUtil.invokeMethod(current.getLogger(), current.manager(), name);
+        return current.getLogger(name);
     }
 
-    public static synchronized void enableDelegate(Object manager) {
+    private static volatile Runnable finish;
+
+    public static synchronized void enableDelegate(LogManager manager, Runnable finishLogging) {
         if (delegate != null) {
             throw new IllegalStateException("HytaleLogManager delegate is already set");
         }
-
-        try {
-            delegate = new Delegate(
-                    manager,
-                    ReflectionUtil.getDeclaredMethod(manager.getClass(), "reset"),
-                    ReflectionUtil.getDeclaredMethod(manager.getClass(), "getLogger", String.class));
-        } catch (Throwable e) {
-            HyinitLogger.get().error("Failed to initialize HytaleLogManager delegate", e);
-        }
+        delegate = manager;
+        finish = finishLogging;
     }
 
-    private record Delegate(Object manager, Method reset, Method getLogger) {}
+    public static void finishLogging() {
+        Runnable current = finish;
+        if (current != null) {
+            current.run();
+        }
+    }
 }

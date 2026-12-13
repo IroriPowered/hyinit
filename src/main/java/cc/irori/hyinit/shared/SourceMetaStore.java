@@ -31,10 +31,9 @@ public final class SourceMetaStore {
         }
     };
 
-    // Private constructor to prevent instantiation
     private SourceMetaStore() {}
 
-    public static void put(Path path, SourceMetadata metadata) {
+    static void put(Path path, SourceMetadata metadata) {
         META_MAP.put(path, metadata);
     }
 
@@ -42,7 +41,7 @@ public final class SourceMetaStore {
         return META_MAP.get(path);
     }
 
-    public static void setSkippedJars(Set<Path> jars) {
+    static void setSkippedJars(Set<Path> jars) {
         skippedJars = jars;
     }
 

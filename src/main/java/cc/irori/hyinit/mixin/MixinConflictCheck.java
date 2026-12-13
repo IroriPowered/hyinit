@@ -1,7 +1,6 @@
 package cc.irori.hyinit.mixin;
 
 import cc.irori.hyinit.HyinitLogger;
-import cc.irori.hyinit.shared.DiagnosticsStore;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -58,9 +57,8 @@ public final class MixinConflictCheck implements IExtension {
                 return;
             }
             for (String message : conflicts(className, methods, applied)) {
-                HyinitLogger.get().warn(message);
+                HyinitLogger.warnProblem(message, null, null);
                 WARNINGS.add(message);
-                DiagnosticsStore.addProblem(DiagnosticsStore.WARN, message, null, null);
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
             HyinitLogger.get().warn("Hyinit could not check the Mixins of " + className + " for conflicts", e);

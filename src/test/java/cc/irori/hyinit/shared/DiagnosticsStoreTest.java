@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -103,9 +104,96 @@ class DiagnosticsStoreTest {
         assertTrue(HyinitDiagnostics.hytaleVersionMatches(">=0.8.0-pre.1"));
         assertFalse(HyinitDiagnostics.hytaleVersionMatches(">=0.7.0"));
         assertFalse(HyinitDiagnostics.hytaleVersionMatches("not a range"));
+        assertTrue(HyinitDiagnostics.hytaleVersionMatches(""));
         assertTrue(HyinitDiagnostics.mixinApplied("example/MixinApplied"));
         assertFalse(HyinitDiagnostics.mixinApplied("example.MixinSkipped"));
         assertFalse(HyinitDiagnostics.mixinApplied(null));
+    }
+
+    @Test
+    void comparedBaselineAndChangedMixinsFollowTheChecksOfOnePlugin() {
+        Map<String, Object> checked = check("a.jar", "Ex:A", "compared", "0.7.7", "checked");
+        Map<String, Object> other = check("b.jar", "Ex:B", "compared", "0.7.7", "checked");
+        DiagnosticsStore.setChangedTargets(
+                List.of(
+                        change("a.jar", "a.MixinOne", "x.Y", "run()V", "method", "changed", "0.7.7"),
+                        change("a.jar", "a.MixinOne", "x.Y", "gone()V", "call", "missing", null),
+                        change("a.jar", "a.MixinTwo", "x.Z", null, "method", "unverified", "0.7.7"),
+                        change("b.jar", "b.MixinOther", "x.Y", "run()V", "method", "changed", "0.7.7")),
+                List.of(checked, other));
+        assertEquals("0.7.7", HyinitDiagnostics.comparedBaseline("Ex:A"));
+        Map<String, List<Map<String, String>>> changed = HyinitDiagnostics.changedMixins("Ex:A");
+        assertEquals(Set.of("a.MixinOne", "a.MixinTwo"), changed.keySet());
+        assertEquals(
+                List.of(
+                        change("a.jar", "a.MixinOne", "x.Y", "run()V", "method", "changed", "0.7.7"),
+                        change("a.jar", "a.MixinOne", "x.Y", "gone()V", "call", "missing", null)),
+                changed.get("a.MixinOne"));
+        assertEquals(
+                List.of(change("a.jar", "a.MixinTwo", "x.Z", null, "method", "unverified", "0.7.7")),
+                changed.get("a.MixinTwo"));
+        assertNull(HyinitDiagnostics.comparedBaseline("Ex:None"));
+        assertEquals(Map.of(), HyinitDiagnostics.changedMixins("Ex:None"));
+        assertNull(HyinitDiagnostics.comparedBaseline(null));
+        assertEquals(Map.of(), HyinitDiagnostics.changedMixins(null));
+
+        for (Map<String, Object> failed : List.of(
+                check("a.jar", "Ex:A", "failed", null, "checked"),
+                check("a.jar", "Ex:A", "notShipped", null, "checked"),
+                check("a.jar", "Ex:A", "compared", "0.7.7", "failed"))) {
+            DiagnosticsStore.setChangedTargets(List.of(), List.of(failed));
+            assertNull(HyinitDiagnostics.comparedBaseline("Ex:A"), failed.toString());
+        }
+        DiagnosticsStore.setChangedTargets(
+                List.of(), List.of(checked, check("c.jar", "Ex:A", "failed", null, "checked")));
+        assertNull(HyinitDiagnostics.comparedBaseline("Ex:A"));
+        DiagnosticsStore.setChangedTargets(
+                List.of(), List.of(checked, check("c.jar", "Ex:A", "compared", "0.7.6", "checked")));
+        assertNull(HyinitDiagnostics.comparedBaseline("Ex:A"));
+        DiagnosticsStore.setChangedTargets(List.of(), List.of());
+    }
+
+    @Test
+    void changedMixinsKeepTwoPluginsWithTheSameJarNameApart() {
+        Map<String, Object> changed =
+                change("plugin.jar", "b.MixinOther", "x.Y", "run()V", "method", "changed", "0.7.7");
+        changed.put("pluginId", "Ex:B");
+        DiagnosticsStore.setChangedTargets(
+                List.of(changed),
+                List.of(
+                        check("plugin.jar", "Ex:A", "compared", "0.7.7", "checked"),
+                        check("plugin.jar", "Ex:B", "compared", "0.7.7", "checked")));
+        assertEquals(Map.of(), HyinitDiagnostics.changedMixins("Ex:A"));
+        assertEquals(
+                Set.of("b.MixinOther"), HyinitDiagnostics.changedMixins("Ex:B").keySet());
+        DiagnosticsStore.setChangedTargets(List.of(), List.of());
+    }
+
+    private static Map<String, Object> check(
+            String jar, String pluginId, String status, String baseline, String usedMembers) {
+        Map<String, Object> check = new LinkedHashMap<>();
+        check.put("jar", jar);
+        check.put("pluginId", pluginId);
+        check.put("status", status);
+        check.put("baseline", baseline);
+        check.put("fingerprints", "precise");
+        check.put("usedMembers", usedMembers);
+        check.put("detail", null);
+        return check;
+    }
+
+    private static Map<String, Object> change(
+            String jar, String mixin, String className, String member, String kind, String status, String baseline) {
+        Map<String, Object> change = new LinkedHashMap<>();
+        change.put("jar", jar);
+        change.put("mixin", mixin);
+        change.put("class", className);
+        change.put("member", member);
+        change.put("kind", kind);
+        change.put("status", status);
+        change.put("baseline", baseline);
+        change.put("pluginId", "Ex:" + jar.substring(0, 1).toUpperCase());
+        return change;
     }
 
     @Test

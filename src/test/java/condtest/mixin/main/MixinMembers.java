@@ -1,7 +1,6 @@
 package condtest.mixin.main;
 
 import cc.irori.hyinit.api.IfHytale;
-import cc.irori.hyinit.api.IfMixin;
 import cc.irori.hyinit.api.IfPlugin;
 import cc.irori.hyinit.api.UnlessPlugin;
 import condtest.Target;
@@ -40,11 +39,5 @@ public abstract class MixinMembers {
     @Inject(method = "record", at = @At("HEAD"))
     private void cond$libMember(StringBuilder out, CallbackInfo ci) {
         out.append("libMember ");
-    }
-
-    @IfMixin("condtest.mixin.main.MixinOld")
-    @Inject(method = "record", at = @At("HEAD"))
-    private void cond$dependentMember(StringBuilder out, CallbackInfo ci) {
-        out.append("dependentMember ");
     }
 }
