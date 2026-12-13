@@ -81,7 +81,7 @@ jobs:
       - name: Test against Hytale ${{ matrix.hytale }}
         run: >-
           ./gradlew test --warning-mode fail -PhytaleServerJar="${{ steps.server.outputs.jar }}"
-          -PjavaToolchain=${{ matrix.java }} -Porg.gradle.java.installations.fromEnv=JAVA_HOME_${{ matrix.java }}_X64
+          -PjavaToolchain=${{ matrix.java }} -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_${{ matrix.java }}_X64
       - name: Verify the shipped JAR on Hytale ${{ matrix.hytale }}
         run: bash scripts/verify-all.sh build/libs/Hyinit-*.jar "${{ steps.server.outputs.jar }}" "$JAVA_HOME_${{ matrix.java }}_X64" "$RUNNER_TEMP"
       - name: Capture verification evidence
@@ -148,7 +148,7 @@ jobs:
         if: ${{ !cancelled() && steps.download.outcome == 'success' }}
         run: >-
           ./gradlew hytaleParityTest -PhytaleServerJar="$RUNNER_TEMP/Server.jar" -PjavaToolchain=27
-          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_27_X64
+          -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_27_X64
       - name: Compare JVM manifest attributes with Hytale ${{ steps.server.outputs.version }}
         if: ${{ !cancelled() && steps.download.outcome == 'success' }}
         run: |
