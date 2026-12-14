@@ -14,3 +14,47 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+
+  released:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: release
+            java: "25"
+          - channel: pre-release
+            java: "27"
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Setup JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Resolve the newest Hytale ${{ matrix.channel }}
+        run: |
+          base="https://maven.hytale.com/${{ matrix.channel }}/com/hypixel/hytale/Server"
+          version=$(curl -fsSL "$base/maven-metadata.xml" | sed -n 's:.*<latest>\(.*\)</latest>.*:\1:p')
+          [[ $version =~ ^[0-9][0-9A-Za-z._-]*$ ]]
+          echo "Hytale ${{ matrix.channel }}: $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          curl -fsSL "$base/$version/Server-$version.jar" -o "$RUNNER_TEMP/server.jar"
+      - name: Fetch the latest Hyinit release
+        run: |
+          mkdir -p "$RUNNER_TEMP/check"
+          echo "IroriPowered/hyinit $(gh release view --repo IroriPowered/hyinit --json tagName --jq .tagName)" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release download --repo IroriPowered/hyinit --pattern 'Hyinit-*.jar' --output "$RUNNER_TEMP/Hyinit.jar"
+      - name: Strict check of the released Hyinit patches
+        working-directory: ${{ runner.temp }}/check
+        run: >-
+          "$JAVA_HOME/bin/java" -jar "$RUNNER_TEMP/Hyinit.jar" --check-mixins --strict
+          --report=report.json --server-jar "$RUNNER_TEMP/server.jar"
+      - name: Capture the check report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Released-${{ matrix.channel }}
+          path: ${{ runner.temp }}/check/report.json
+          if-no-files-found: ignore
