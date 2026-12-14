@@ -37,15 +37,16 @@ repositories {
             includeGroup("com.hypixel.hytale")
         }
     }
+    maven("https://maven.hytale.com/pre-release") {
+        content { includeGroup("com.hypixel.hytale") }
+    }
 }
 
 val localHytaleServerJar = (findProperty("hytaleServerJar") as String?)?.trim().orEmpty()
 
 dependencyLocking {
     lockAllConfigurations()
-    if (localHytaleServerJar.isNotEmpty()) {
-        ignoredDependencies.add("com.hypixel.hytale:Server")
-    }
+    ignoredDependencies.add("com.hypixel.hytale:Server")
 }
 
 dependencies {
@@ -93,6 +94,10 @@ val hytaleServerJar: FileCollection = if (localHytaleServerJar.isNotEmpty()) {
 }
 
 tasks {
+    withType<Jar>().configureEach {
+        manifest.attributes("Hytale-Server" to libs.hytale.get().versionConstraint.requiredVersion)
+    }
+
     processResources {
         inputs.property("version", version)
         filteringCharset = "UTF-8"

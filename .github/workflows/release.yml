@@ -1,6 +1,6 @@
 name: Release
 
-# Runs when a version tag is pushed. build.yml builds that tag once and verifies the same JAR on Hytale 0.8.1 and 0.9.0-pre.1.1, and this
+# Runs when a version tag is pushed. build.yml verifies the same JAR on the newest release and pre-release. This
 # workflow attaches exactly the files of that run's "Artifacts" upload plus their SHA-256
 # to a draft release. Nothing is rebuilt and nothing is uploaded from a developer machine.
 # Add the release notes to the draft and publish it.
