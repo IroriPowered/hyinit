@@ -1,5 +1,6 @@
 plugins {
     java
+    `maven-publish`
     alias(libs.plugins.spotless)
     alias(libs.plugins.shadow)
 }
@@ -178,11 +179,41 @@ tasks {
         addMultiReleaseAttribute.set(false)
     }
 
-    register<Jar>("apiJar") {
+    val apiJar = register<Jar>("apiJar") {
         archiveBaseName.set("hyinit-api")
         from(api.output)
         from("LICENSE") {
             into("META-INF")
+        }
+    }
+
+    val apiSourcesJar = register<Jar>("apiSourcesJar") {
+        archiveBaseName.set("hyinit-api")
+        archiveClassifier.set("sources")
+        from(api.allSource)
+        from("LICENSE") {
+            into("META-INF")
+        }
+    }
+
+    publishing {
+        publications {
+            create<MavenPublication>("api") {
+                artifactId = "hyinit-api"
+                artifact(apiJar)
+                artifact(apiSourcesJar)
+                pom {
+                    name.set("Hyinit API")
+                    description.set("Annotations for conditional Hyinit Mixins")
+                    url.set("https://github.com/IroriPowered/hyinit")
+                    licenses {
+                        license {
+                            name.set("MIT")
+                            url.set("https://github.com/IroriPowered/hyinit/blob/master/LICENSE")
+                        }
+                    }
+                }
+            }
         }
     }
 

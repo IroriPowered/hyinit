@@ -1,0 +1,7 @@
+jdk:
+  - openjdk21
+before_install:
+  - curl -fsSL -o "$HOME/jdk25.tar.gz" https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse
+  - mkdir -p "$HOME/jdk25" && tar -xzf "$HOME/jdk25.tar.gz" -C "$HOME/jdk25" --strip-components=1
+install:
+  - ./gradlew publishToMavenLocal --no-daemon -Porg.gradle.java.installations.paths="$HOME/jdk25" -Porg.gradle.java.installations.auto-download=false
