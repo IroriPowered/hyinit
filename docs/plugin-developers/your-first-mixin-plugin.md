@@ -29,7 +29,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.hypixel.hytale:Server:0.8.0")
+    compileOnly("com.hypixel.hytale:Server:0.8.1")
     compileOnly("net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7")
 }
 ```
@@ -93,7 +93,7 @@ public class MixinMain {
 }
 ```
 
-Reserve `package` for Mixin classes. Prefix injected method names with your plugin name to avoid clashes. See [Mixin](https://github.com/SpongePowered/Mixin/wiki) and [MixinExtras](https://github.com/LlamaLad7/MixinExtras/wiki) for injectors.
+Reserve `package` for Mixin classes. Prefix injected method names with your plugin name to avoid clashes. The [Mixin](https://github.com/SpongePowered/Mixin/wiki) and [MixinExtras](https://github.com/LlamaLad7/MixinExtras/wiki) wikis document all injectors.
 
 ## Build and run
 
@@ -107,21 +107,9 @@ Copy `build/libs/*.jar` to `earlyplugins` beside the server and [start Hyinit](/
 
 ## Supported Mixin features
 
-Hyinit bundles Fabric Mixin 0.17.5+mixin.0.8.7 and MixinExtras 0.5.5. The [feature probe](https://github.com/IroriPowered/hyinit) tests these features in all three launch modes:
+Hyinit bundles [Fabric Mixin](https://github.com/FabricMC/Mixin) and [MixinExtras](https://github.com/LlamaLad7/MixinExtras). Their features work in every launch mode, except [connectors](/mod/hyinit/conditions-and-manifest-reference#mixins). A combined JAR's native plugin can cast to duck interfaces. `@ModifyVariable` and `@Local` can select by name where Hytale retains local names.
 
-- `@Inject` at `HEAD`, `TAIL`, `RETURN`, `INVOKE`, `FIELD`, `NEW`, `CONSTANT` and `JUMP`. Options include `cancellable`, `CallbackInfoReturnable`, `LocalCapture.CAPTURE_FAILHARD`, `ordinal` and `shift`.
-- `@Redirect` for calls, field reads and writes, `new` and array elements. `@ModifyArg`, `@ModifyArgs` and `@ModifyConstant`. `@ModifyVariable` by ordinal or name.
-- `@Slice`, `@Desc` and `@Coerce`. Injection counts below `require` or `injectors.defaultRequire`, or above `allow`, stop startup. See [debugging](#debugging-mixins) for `expect`.
-- `@Overwrite` and `@Unique`. `@Shadow` on fields and methods, including `@Final` and `@Mutable`. Instance and static `@Accessor` and `@Invoker`, including constructor invokers.
-- Interfaces, default methods, `@Implements` and duck interfaces cast from mod code or a combined JAR's native plugin. Nested, anonymous and enum classes, `<clinit>`, new static fields and `@Dynamic`. `@Pseudo` skips missing targets with a warning.
-- Nested and anonymous classes, lambdas and method references inside Mixins.
-- Config `plugin` with `IMixinConfigPlugin` and `mixinPriority` across plugins.
-- MixinExtras: `@WrapOperation` for calls, fields, `new` and `instanceof`, `@WrapWithCondition`, `@ModifyExpressionValue`, `@ModifyReceiver`, `@ModifyReturnValue` and `@WrapMethod`.
-- `@Local` by ordinal, type, name or `argsOnly`, `LocalRef` types, `@Share` within Mixins or across them with `namespace`, `@Cancellable`, sugar on `@Inject` and [`@Expression` with `@Definition`](/mod/hyinit/conditions-and-manifest-reference#mixin-config-settings).
-
-`@ModifyVariable` and `@Local` can select by name where Hytale retains local names, as in the tested `MathUtil.abs` and `ListUtil.binarySearch` methods.
-
-Mixins can target classes Hyinit loads, including libraries bundled with the server or plugins. Hyinit classes under `cc.irori.hyinit`, Mixin, MixinExtras and ASM each load once outside that loader, even if bundled. Neither those classes nor the Java runtime or Hytale's `ClassTransformer` can be targets. If a target loads before Mixin starts, startup fails with `was loaded too early`.
+Mixins can target classes Hyinit loads, including libraries bundled with the server or plugins. Hyinit's launcher classes, Mixin, MixinExtras and ASM load once outside that loader, even if bundled. Neither those classes nor the Java runtime or Hytale's `ClassTransformer` can be targets. If a target loads before Mixin starts, startup fails with `was loaded too early`.
 
 Hyinit checks the server JAR before early plugins in [scan order](/mod/hyinit/installing-hyinit#jar-discovery). Native transformers run first. With `java -jar`, read server classes through the system class loader only as resources. Loading by name gives unpatched copies. `java.class.path` lists only Hyinit.
 
@@ -137,7 +125,7 @@ Pass these Mixin system properties before `-jar`:
 | `-Dmixin.checks=true` | Turns on Mixin's extra interface and overwrite checks. |
 | `-Dmixin.debug.countInjections=true` | Checks `expect` counts, enabled by [`--check-mixins`](/mod/hyinit/installing-hyinit#check-mixins-after-an-update). |
 
-Inspect your exported plugin classes with `javap -c -p`. Use `require = 0` to make an injector optional while debugging. `-Dmixin.env.ignoreRequired=true` cannot override Hyinit configs and `"defaultRequire": 1`.
+Inspect your exported plugin classes with `javap -c -p`. Use `require = 0` to make an injector optional while debugging. `-Dmixin.env.ignoreRequired=true` turns off `"required": true` on every config, including Hyinit's own. It does not change `"defaultRequire"` or `require` counts. Hyinit stops startup anyway when a required config lists a Mixin class that is not in the JAR.
 
 ## Writing Mixins that would move to a native transformer
 
@@ -149,9 +137,3 @@ For portability to Hytale's early-plugin `ClassTransformer` or another Mixin hos
 - Let the native plugin run without Mixins or `HyinitSharedPackages`.
 - Avoid targets excluded by Hytale's `TransformingClassLoader`, including `com.google.gson.`, `com.google.flogger.`, `org.bouncycastle.` and `com.hypixel.fastutil.`. Hyinit transforms these libraries. Hytale's `server.io.netty.` and `server.io.sentry.` exclusions miss the actual packages, so Netty and Sentry targets may break if corrected.
 - Provide fallbacks for Hyinit-only features. The `java.base/java.util` and `java.base/jdk.internal.loader` packages opened with `java -jar` are not an API.
-
-## Next steps
-
-- [Conditions](/mod/hyinit/conditions-and-manifest-reference#conditions) for multiple Hytale versions and plugin sets.
-- [`HyinitSharedPackages`](/mod/hyinit/conditions-and-manifest-reference#hyinitsharedpackages) for combined JARs.
-- [All manifest fields](/mod/hyinit/conditions-and-manifest-reference#manifestjson-reference).

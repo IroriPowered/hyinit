@@ -12,7 +12,7 @@ Use `cc.irori.hyinit.api` annotations to gate Mixin classes or members. Add Hyin
 compileOnly(files("libs/hyinit-api-0.6.0.jar"))
 ```
 
-The API may change before Hyinit 1.0. Annotations need neither runtime classes nor a config `plugin`.
+Annotations need no config `plugin`.
 
 | Annotation | Keeps the Mixin or member when |
 | --- | --- |
@@ -21,8 +21,6 @@ The API may change before Hyinit 1.0. Annotations need neither runtime classes n
 | `@IfPlugin(value = "Group:Name", version = "range")` | The plugin is listed and enabled and its version is in the range |
 | `@UnlessPlugin("Group:Name")` | The plugin is absent or disabled |
 | `@UnlessPlugin(value = "Group:Name", version = "range")` | The plugin is absent, disabled or outside the range |
-
-`@IfMixin` on a Mixin class or member stops startup and `--write-fingerprints` with one error per Mixin class. Use [`HyinitDiagnostics.mixinApplied`](/mod/hyinit/diagnostics-reference#methods) in `shouldApplyMixin` instead.
 
 All conditions on an element must pass. Failure skips the class, even one added by `getMixins()`, or removes just the annotated member. This includes handlers, `@Shadow`, `@Accessor`, `@Invoker` and `@Unique`. Annotate one overload to drop only that overload.
 
@@ -39,9 +37,9 @@ public class MixinHytaleServer {
 }
 ```
 
-Guard callers with the same condition or isolate version-specific code in its own conditional Mixin. Calls to removed members can throw `NoSuchMethodError`, `NoSuchFieldError` or `ClassCastException`.
+Guard callers with the same condition or put version-specific code in its own conditional Mixin. Otherwise calls to removed members throw `NoSuchMethodError` or similar errors.
 
-Skips never fail `"required": true` or `--check-mixins`. Hyinit logs a count per JAR. `--check-mixins --report` and [`conditionSkips`](/mod/hyinit/diagnostics-reference#condition-skips) list each skipped element and condition. If no class-level `@IfHytale` range matches, Hyinit warns once per affected JAR and lists its ranges.
+Skips never fail `"required": true` or `--check-mixins`. Hyinit logs a count per JAR. `--check-mixins --report` and [`conditionSkips`](/mod/hyinit/diagnostics-reference#condition-skips) list each skipped element and condition. If every Mixin class in a JAR has `@IfHytale` and none matches, Hyinit warns once for that JAR and lists its ranges.
 
 ### Version ranges
 
@@ -54,9 +52,9 @@ Skips never fail `"required": true` or `--check-mixins`. Hyinit logs a count per
 
 For pre-releases, a comparator must name a pre-release with the same major, minor and patch. `>=1.0.0` excludes `1.1.0-pre.2`. Adding `|| >=1.1.0-pre.1` includes it, but not `1.1.1-pre.1`. This applies to `@IfHytale`, plugin conditions, `Dependencies` and `ServerVersion`.
 
-Hyinit reads `Implementation-Version` from the server JAR's `META-INF/MANIFEST.MF`. If missing, all `@IfHytale` conditions fail with one warning. See [invalid ranges](/mod/hyinit/troubleshooting#mixins).
+Hyinit reads `Implementation-Version` from the server JAR's `META-INF/MANIFEST.MF`. If it is missing or not a version, all `@IfHytale` conditions fail with one warning.
 
-For each Hytale line, compile a separate source set and Mixin package against its server JAR. Mark each class with `@IfHytale`. Record a [baseline](#changed-hytale-methods) per version with `--fingerprint-server=<version>=<jar>`. See [Refixes](https://github.com/IroriPowered/refixes).
+For each Hytale line, compile a separate source set and Mixin package against its server JAR. Mark each class with `@IfHytale`. Record a [baseline](#changed-hytale-methods) per version with `--fingerprint-server=<version>=<jar>`. [Refixes](https://github.com/IroriPowered/refixes) follows this layout.
 
 ### Plugin IDs
 
@@ -77,7 +75,7 @@ Each annotation names one plugin. `version` defaults to `*`. Repeat for multiple
 @UnlessPlugin(value = "Example:Old", version = "<2.0.0")
 ```
 
-Every `@IfPlugin` must match. Any matching `@UnlessPlugin` skips the element. An unreadable version matches only `*` and warns once for other ranges. See [invalid ranges and IDs](/mod/hyinit/troubleshooting#mixins). `--write-fingerprints` treats both annotations as passing.
+Every `@IfPlugin` must match. Any matching `@UnlessPlugin` skips the element. An unreadable version matches only `*` and warns once for other ranges. [Invalid ranges and IDs](/mod/hyinit/troubleshooting#mixins) warn once per element. `--write-fingerprints` treats both annotations as passing.
 
 ### Changed Hytale methods
 
@@ -88,40 +86,31 @@ java -jar Hyinit-X.X.X.jar --write-fingerprints build/libs/my-plugin.jar \
     --fingerprint-server Server-A.jar --fingerprint-server Server-B.jar
 ```
 
-Hyinit writes `META-INF/hyinit/fingerprints.json` inside the built JAR. Interrupting the command leaves the original intact. For one baseline, use `--server-jar`. Run in `tasks.jar.doLast` so Gradle keeps the result:
+Hyinit writes `META-INF/hyinit/fingerprints.json` into the built JAR. Run it in `tasks.jar.doLast` so Gradle keeps the result. Without `--fingerprint-server`, Hyinit uses `--server-jar` or the [discovered](/mod/hyinit/installing-hyinit#jar-discovery) server JAR. `--write-fingerprints` and `--fingerprint-server` only work when you start Hyinit with `java -jar`.
 
-```kotlin
-tasks.jar {
-    doLast {
-        providers.exec {
-            commandLine("java", "-jar", "Hyinit-X.X.X.jar", "--write-fingerprints", archiveFile.get().asFile.path,
-                "--fingerprint-server", "Server-A.jar", "--fingerprint-server", "Server-B.jar")
-        }.result.get()
-    }
-}
-```
-
-Baselines use `Implementation-Version`. For missing versions or `0.0.0-dev` source builds, pass `--fingerprint-server=<version>=HytaleServer.jar` or the run fails. Hyinit evaluates `@IfHytale` per baseline and includes applicable Mixins even without recorded members.
+Baselines use `Implementation-Version`. If it is missing, `0.0.0-dev` or not a version, pass `--fingerprint-server=<version>=HytaleServer.jar` or the run fails. The run also fails for two server JARs with the same version, a listed config or Mixin class missing from the JAR, or a config without `package`. Hyinit evaluates `@IfHytale` per baseline and includes applicable Mixins even without recorded members. Fingerprints cover:
 
 - Overwrites, injections and `@Invoker`: method or constructor bytecode, excluding line numbers, stack map frames, annotations, lambda numbers and constant pool order. Changes inside lambdas go undetected because only references count.
 - `@Accessor` fields: owner, name, type and modifiers.
-- Kind `at`: server members named by `@At` with `INVOKE`, `INVOKE_ASSIGN`, `INVOKE_STRING`, `FIELD` or `NEW`, by `@Desc` or by MixinExtras `@Definition`. Hyinit resolves superclasses and interfaces and records method body hashes or field metadata. It ignores `HyinitFingerprintAtTargets`.
+- Kind `at`: server members named by `@At` with `INVOKE`, `INVOKE_ASSIGN`, `INVOKE_STRING`, `FIELD` or `NEW`, by `@Desc` or by MixinExtras `@Definition`. Hyinit resolves superclasses and interfaces and records method body hashes or field metadata.
 
 [`--check-mixins`](/mod/hyinit/installing-hyinit#check-mixins-after-an-update) compares the matching baseline or the newest earlier one. A Mixin absent from it is `unverified`. A removed method is `missing`, or `changed` if the selector matches another overload.
 
-Even without fingerprints, Hyinit checks active Mixins for missing Hytale classes, methods and fields through superclasses and interfaces. It checks active `@Shadow` members in the target itself, stripping `prefix` and checking `aliases` and additions by the same JAR's Mixins. Missing members get status `missing` and kind `call` or `shadow`. For other plugin code see [`--check-mods`](/mod/hyinit/installing-hyinit#check-mods-after-an-update).
+Even without fingerprints, Hyinit checks active Mixins for missing Hytale classes, methods and fields through superclasses and interfaces. It checks active `@Shadow` members in the target itself, stripping `prefix` and checking `aliases` and additions by the same JAR's Mixins. Missing members get status `missing` and kind `call` or `shadow`. [`--check-mods`](/mod/hyinit/installing-hyinit#check-mods-after-an-update) checks other plugin code.
 
 To run both checks at startup, add this to `manifest.json`:
 
 ```json
-"HyinitChangedTargets": "compare"
+{
+  "HyinitChangedTargets": "compare"
+}
 ```
 
-`"compare"` fills [`changedTargets`](/mod/hyinit/diagnostics-reference#changed-targets) and [`fingerprintChecks`](/mod/hyinit/diagnostics-reference#fingerprint-checks) before config preparation. It neither logs changes nor skips Mixins. Use `--check-mixins` for warnings. Other values, including `"warn"` and `"skip"`, warn once and act as `"compare"`.
+`"compare"` fills [`changedTargets`](/mod/hyinit/diagnostics-reference#changed-targets) and [`fingerprintChecks`](/mod/hyinit/diagnostics-reference#fingerprint-checks) before config preparation. It neither logs changes nor skips Mixins. Any other value warns once and acts as `"compare"`.
 
-Hyinit warns and reports `failed` for an unknown Hytale version, unsupported format or no matching or earlier baseline. Missing fingerprints with `HyinitChangedTargets` warn with `notShipped`. Used-member and `@Shadow` checks run either way.
+An unknown Hytale version, an unsupported format or no matching or earlier baseline warns and reports `failed`. Missing fingerprints with `HyinitChangedTargets` warn and report `notShipped`. Used-member and `@Shadow` checks run either way.
 
-Use [`comparedBaseline` and `changedMixins`](/mod/hyinit/diagnostics-reference#methods) in a config plugin to decide per Mixin. Across Hytale history, about one in three whole-body flags reflected a behaviour change. Only 2 of 12 sampled `at` flags mattered.
+Use [`comparedBaseline` and `changedMixins`](/mod/hyinit/diagnostics-reference#methods) in a config plugin to decide per Mixin. Many flagged methods only changed through refactors, so test a flagged Mixin before skipping it.
 
 ## manifest.json reference
 
@@ -136,6 +125,8 @@ Use [`comparedBaseline` and `changedMixins`](/mod/hyinit/diagnostics-reference#m
 | `DisabledByDefault` | boolean | Disable the plugin and its Mixins unless `config.json` enables it. |
 | `Dependencies` | object of `"Group:Name": "range"` | [Required plugins](#required-plugins) for JARs with `Main`. |
 | `OptionalDependencies` | object of `"Group:Name": "range"` | Plugins loaded first when present, ignored by Hyinit. |
+| `LoadBefore` | object of `"Group:Name": "range"` | Plugins this one loads before, ignored by Hyinit. |
+| `SubPlugins` | array of manifests | Extra [plugin IDs](#plugin-ids) of this JAR. |
 
 ### Required plugins
 
@@ -143,7 +134,7 @@ For JARs with `Main`, Hytale refuses the native plugin if a dependency is missin
 
 - Only native plugins satisfy `Dependencies`, not early-only JARs or Hyinit. For early-only JARs use `@IfPlugin` instead.
 - Core modules use the server version. Server `manifests.json` plugins use their manifest `Version`, such as `1.0.0` for `Hytale:Teleport`.
-- Invalid dependency ranges make a native manifest unreadable and skip its Mixins. Valid `OptionalDependencies` never skip Mixins.
+- Invalid ranges in `Dependencies`, `OptionalDependencies` or `LoadBefore` make a native manifest unreadable and skip its Mixins. Valid `OptionalDependencies` and `LoadBefore` never skip Mixins.
 
 ### Server version
 
@@ -173,13 +164,13 @@ Set a [range](#version-ranges) such as `">=0.6.0"` if your Mixins depend on Hyin
 
 Only this field compares pre-releases by version order: `0.6.0` precedes `0.7.0-pre.1`, which precedes `0.7.0`. So `">=0.6.0"` includes that pre-release.
 
-An invalid or unmet range stops startup. A mismatch names the JAR, range and running Hyinit version. Disabled plugins are exempt.
+An invalid or unmet range stops startup. Disabled plugins are exempt.
 
 #### HyinitMixinCompatibility
 
-Sets Fabric Mixin behaviour for all configs. It changes at `0.10.0`, `0.16.5`, `0.17.0`, `0.17.1`, `0.17.4` and `0.17.5`. There is no lower limit.
+Sets the Fabric Mixin compatibility level for all configs of the JAR. Set it only when Mixin logs `Set "HyinitMixinCompatibility": "<version>" in the plugin's manifest.json`.
 
-Unsupported newer versions stop startup for enabled plugins and fail `--write-fingerprints`. Values outside `0.x.y`, including `0.17.5+mixin.0.8.7`, warn and are ignored. They stop startup in the next minor release.
+Levels newer than Hyinit supports stop startup for enabled plugins. Values that are not `0.x.y` warn and are ignored.
 
 #### HyinitSharedPackages
 
@@ -187,14 +178,12 @@ In combined JARs, Mixins see early classes and other plugins see native copies w
 
 Sharing includes subpackages but only classes in this JAR. It requires `Main`. Keep `Main`, `ServiceLoader` providers and classes needing native resources outside shared packages. **Shared classes keep static state across plugin reloads until restart.**
 
-Invalid values or entries warn and are ignored. They stop startup in the next minor release.
+Invalid values or entries warn and are ignored.
 
 ### Mixin config settings
 
-Two settings inside a Mixin config are separate from `HyinitMixinCompatibility`:
-
-- `minVersion` is compared with Mixin `0.8.7`. A value like `0.17.5` skips the config, or stops startup if required.
-- MixinExtras `@Expression` needs `"mixinextras": {"minVersion": "0.5.0"}`.
+- `minVersion` is compared with the Mixin version after `+mixin.` in the dependency, not the Fabric release number before it. A value like `0.17.5` skips the config, or stops startup if it is required.
+- MixinExtras `@Expression` needs `"mixinextras": {"minVersion": "0.5.0"}` in the config.
 
 ### Config and refmap names
 
@@ -203,6 +192,5 @@ Give configs, parent configs and refmaps unique names. Mixin resolves the latter
 - Identical configs warn and apply once.
 - Separate Mixin packages warn and use the alias `<jar>!/<name>`.
 - Overlapping packages stop startup.
-- In the next minor release, all duplicate config names across JARs stop startup.
 
-Ship each listed config in its JAR. See [missing config messages](/mod/hyinit/troubleshooting#mixins).
+Ship each listed config in its JAR.

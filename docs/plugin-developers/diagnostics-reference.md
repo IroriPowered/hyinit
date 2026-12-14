@@ -14,7 +14,7 @@ Use your plugin's class loader. The system loader finds the API only in `-jar` m
 Class<?> api = Class.forName("cc.irori.hyinit.shared.HyinitDiagnostics", false, MyPlugin.class.getClassLoader());
 ```
 
-`ClassNotFoundException` means Hyinit is absent or lacks this API. Check `hyinit.version` for presence alone. Other Hyinit classes are internal and may change. For version ranges outside the running server, use Hytale's `SemverRange`.
+`ClassNotFoundException` means Hyinit is absent. The system property `hyinit.version` also signals Hyinit. Other Hyinit classes are internal and may change.
 
 ## Methods
 
@@ -31,15 +31,15 @@ All methods are `public static` and thread-safe. They never throw, read files, l
 | `boolean hytaleVersionMatches(String range)` | `@IfHytale(range)` including pre-releases, `true` for empty ranges and `false` for invalid ranges or unknown versions |
 | `boolean mixinApplied(String mixinClass)` | Whether a listed Mixin passed class conditions and was not refused for every target |
 | `String comparedBaseline(String pluginId)` | Common [fingerprint baseline](/mod/hyinit/conditions-and-manifest-reference#changed-hytale-methods) for the plugin's JARs, or `null` |
-| `Map<String, List<Map<String, String>>> changedMixins(String pluginId)` | [Changed targets](#changed-targets) by Mixin class, empty for none or `null` on failure |
+| `Map<String, List<Map<String, String>>> changedMixins(String pluginId)` | [Changed targets](#changed-targets) by Mixin class, empty if none were recorded or `null` on an internal error |
 
-`className` accepts binary names like `a.b.Outer$Inner` from `StackTraceElement.getClassName()` or `/`-separated internal names. `descriptor` is a JVM method descriptor like `(FLjava/lang/Object;)V` from JFR's `RecordedMethod.getDescriptor()`.
+`className` accepts binary names like `a.b.Outer$Inner` or `/`-separated internal names. `descriptor` is a JVM method descriptor like `(FLjava/lang/Object;)V`.
 
 From a config plugin's `onLoad`:
 
 - `mixinApplied` reports `true` for plugin refusals until the first Mixin applies. Hyinit asks `shouldApplyMixin` twice, so return the same answer each time.
 - Both `pluginId` methods take `Group:Name`. `comparedBaseline` needs at least one [check](#fingerprint-checks). All checks must share a baseline, `status` of `compared` and `usedMembers` of `checked`.
-- `changedMixins` is complete only with a non-null `comparedBaseline`. A `null` result means unknown, not unchanged. See [problems](#problems).
+- An empty `changedMixins` result means unchanged only if `comparedBaseline` is not `null`. A `null` result means an internal error, logged in [problems](#problems).
 
 Hyinit populates `sources`, `hytaleVersion`, `changedTargets`, `fingerprintChecks` and `conditionSkips` before config preparation for use in `onLoad` and `shouldApplyMixin`. `configs` and `methodMap` fill as classes load.
 
@@ -70,7 +70,7 @@ Keys not yet known hold `null`.
 
 ### Sources
 
-For skipped JARs see [problems](#problems).
+Hyxin, Ignite, other Hyinit JARs, identical copies and unreadable JARs appear only in [problems](#problems).
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ For skipped JARs see [problems](#problems).
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `name` | String | Resource name allowing `/`, with aliases like `other.jar!/name.mixins.json` for renamed duplicates |
+| `name` | String | Resource name allowing `/`, with aliases like `other.jar!/name.mixins.json` for renamed duplicates, suffixed `#2` or higher if JAR filenames also match |
 | `source` | String | JAR filename, or the Hyinit JAR for Hyinit's own configs |
 | `mixinPackage` | String | Mixin package |
 | `mixins` | List of String | Mixin class names, or `null` if unreadable |
@@ -109,7 +109,7 @@ For skipped JARs see [problems](#problems).
 
 ### Changed targets
 
-Includes JARs with [`HyinitChangedTargets`](/mod/hyinit/conditions-and-manifest-reference#changed-hytale-methods) or all JARs with `--check-mixins`. Shipping fingerprints alone adds nothing. Check [fingerprintChecks](#fingerprint-checks) before trusting an empty list. `--check-mods` findings appear only in the [report](/mod/hyinit/installing-hyinit#report-file) under `check.mods`.
+Includes JARs with [`HyinitChangedTargets`](/mod/hyinit/conditions-and-manifest-reference#changed-hytale-methods) or all JARs with `--check-mixins`. Shipping fingerprints alone adds nothing. Check [fingerprintChecks](#fingerprint-checks) before trusting an empty list. `--check-mods` findings appear only in the [report](#report-file) under `check.mods`.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -147,9 +147,9 @@ Complete `method`, `field` and `at` entries require `status` of `compared`. Comp
 
 Only the first 50 problems with exceptions keep `stackTrace`. Each exception keeps up to 64 frames, then `... N frames not kept`.
 
-For [`--check-mods`](/mod/hyinit/installing-hyinit#check-mods-after-an-update), `message` uses relative paths like `mods/foo.jar` or `earlyplugins/foo.jar`. `source` uses the filename.
+For `--check-mods`, `message` uses relative paths like `mods/foo.jar`.
 
-Problems include startup JAR warnings, class and Mixin conflicts across JARs, fingerprint and member warnings, skipped optional Mixins, transformation failures, plugins enabled after startup and Mixin warnings or errors with exceptions. Failures appear once.
+Problems include Hyinit's warnings and errors, skipped optional Mixins and Mixin warnings or errors with exceptions. Each failure appears once.
 
 ## Mixin entries
 
@@ -172,46 +172,55 @@ Match overloads separately. `tick(F)V` and `tick(FLjava/lang/Object;)V` may have
 - **JFR:** pass `RecordedMethod.getDescriptor()` to `mixinsFor(className, methodName, descriptor)`.
 - **`StackTraceElement`:** filter `mixinsFor(className, methodName)` to entries whose `firstLine`..`lastLine` includes `getLineNumber()`. Keep all if either side lacks line numbers, as for `@Inject` at `HEAD`.
 
-Use loaded class lines, not Mixin source lines. Mixin moves merged code after the target's lines. An empty filtered list means no Mixin changed that overload.
+Mixin moves merged code after the target's lines, so compare with loaded class lines. An empty filtered list means no Mixin changed that overload.
 
 ## Limits
 
 - Calling another Mixin's `@Unique` helper alone counts as `changed`. Label frames "changed by Mixin", not as the cause.
 - A failed injector in an optional config leaves its unused handler marked `merged`.
-- Values omit absolute file paths. `/` can appear in config names, relative JAR paths, URLs in `detail` or `stackTrace` and module prefixes like `java.base/java.lang.Thread.run(Thread.java:1474)`.
+- Values omit absolute file paths.
 
 ## Stability
 
 `apiVersion` increases for documented method or snapshot key additions, removals or meaning changes. Within a version, meanings stay fixed and keys can only be added. Ignore unknown keys. Treat missing keys and `null` as unknown.
 
-API 3 added `comparedBaseline` and `changedMixins`. It removed `mixinsFor(String className)`, `applyNanosBySource`, the `requirement`, `configPlugin` and `changedTarget` kinds of `conditionSkips`, their `Dependency` and `ServerVersion` conditions and `@IfMixin` conditions.
+## Report file
 
-## Report versions
+`--check-mixins --report=<file>` or `--check-mods --report=<file>` writes one JSON object. Only the listed keys are part of the API. New keys may appear. `reportVersion` increases when a documented key disappears or changes meaning.
 
-[`reportVersion`](/mod/hyinit/installing-hyinit#report-file) increases when a documented key disappears or changes meaning. Report 2 uses [API 3](#stability) snapshot keys and adds `check.mods` with `--check-mods`.
+| Key | Meaning |
+| --- | --- |
+| `reportVersion` | `2` |
+| All [snapshot keys](#snapshot) from `apiVersion` on | Diagnostics at the end of the check |
+| `methodMap` | All classes with recorded methods, as in [`methodMap()`](#methods) |
+| `check.strict` | `true` with `--strict` |
+| `check.warnings` | Logged `--strict` warnings from `--check-mixins`, then `--check-mods` |
+| `check.result` | `passed` or `failed`, matching the exit status |
 
-`check.jars` uses `state: refused` for plugins Hytale refuses. It omits `skippedByRequirements`, `offBySettings` and `skippedByChangedTargets`. Config plugin refusals do not count.
+With `--check-mixins`:
 
-## Example
+| Key | Meaning |
+| --- | --- |
+| `check.targets` | Target count including `com.hypixel.hytale.Main` |
+| `check.loaded` | Number loaded |
+| `check.failed` | Targets that failed to load |
+| `check.notFound` | Missing targets |
+| `check.notPrepared` | Per failed config: `jar`, `config`, `mixin`, `message` |
+| `check.notApplied` | Per skipped optional Mixin: `jar`, `config`, `mixin`, `target`, with `null` for a target if preparation failed |
+| `check.fingerprints` | [Changed targets](#changed-targets) |
+| `check.jars` | One entry per early-plugin JAR |
 
-Match Mixins on a stack frame:
+Each `check.jars` entry has `jar`, `pluginId`, `state` and `fingerprints`, the [fingerprint check](#fingerprint-checks) `status` or `null`.
 
-```java
-Class<?> api = Class.forName("cc.irori.hyinit.shared.HyinitDiagnostics", false, MyPlugin.class.getClassLoader());
-List<Map<String, String>> entries = (List<Map<String, String>>) api.getMethod("mixinsFor", String.class, String.class)
-        .invoke(null, frame.getClassName(), frame.getMethodName());
-int line = frame.getLineNumber();
-List<Map<String, String>> exact = entries.stream()
-        .filter(entry -> line <= 0
-                || entry.get("firstLine") == null
-                || (Integer.parseInt(entry.get("firstLine")) <= line && line <= Integer.parseInt(entry.get("lastLine"))))
-        .toList();
-```
+- `checked` and `notChecked` include summary counts for `targets`, `loaded`, `skippedByConditions` and `notApplied`. If Mixin could not prepare configs, `state` is `notChecked` and `loaded` is `null`.
+- Other states: `notPrepared`, `noMixins`, `disabled`, `refused` by Hytale, `unreadable`, `hyxin`, `ignite`, `hyinit` for another Hyinit JAR, or `copy` for an identical copy. Config plugin refusals do not count as `refused`.
 
-For JFR, query the exact overload:
+With `--check-mods`:
 
-```java
-RecordedMethod method = recordedFrame.getMethod();
-List<Map<String, String>> entries = (List<Map<String, String>>) api.getMethod("mixinsFor", String.class, String.class, String.class)
-        .invoke(null, method.getType().getName(), method.getName(), method.getDescriptor());
-```
+| Key | Meaning |
+| --- | --- |
+| `check.mods.jars` | Checked JAR paths relative to the working directory |
+| `check.mods.warnings` | Warnings as logged |
+| `check.mods.findings` | Per finding: `jar`, `user`, `class`, `member` and `kind` |
+
+`user` names the class using the member. `kind` is `use` for a missing Hytale member or `implement` for an unimplemented abstract method. For both, `class` and `member` name the Hytale member as in [changed targets](#changed-targets). An unlogged `override` finding names a method of the plugin class `class` with the same name as the missing method and another descriptor, likely the previous signature.
