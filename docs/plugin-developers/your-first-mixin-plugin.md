@@ -29,7 +29,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.hypixel.hytale:Server:0.8.1")
+    compileOnly("com.hypixel.hytale:Server:0.8.3")
     compileOnly("net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7")
 }
 ```
