@@ -475,6 +475,18 @@ def main():
         failed |= not check("crash-server-exits", code == 1 and traced and len(blamed) == 1
                             and crash_package + ".MixinCrashServer from crash-server.jar." in blamed[0],
                             "exit=%s trace=%s blame lines=%s" % (code, traced, blamed))
+        running_crasher = output / "startup-crash-running.jar"
+        jar(running_crasher, classes["crash"],
+            {**startup_manifest, "Name": "CrashRunning", "Mixins": ["crash-running.mixins.json"]},
+            {"crash-running.mixins.json": json.dumps({**mixin_config, "package": crash_package, "plugin": None,
+                                                      "mixins": ["MixinCrashRunning"]})})
+        for state in ("booted", "shutdown"):
+            name = "crash-" + state + "-keeps-running"
+            code, text, marker, _ = launch(name, [(running_crasher, "crash-running.jar")],
+                                           ["-Dlocal.hyinit.crash.state=" + state])
+            traced = "java.lang.IllegalStateException: running crash fixture" in text
+            failed |= not check(name, code == 0 and marker == "still running" and traced,
+                                "exit=%s marker=%s trace=%s" % (code, marker, traced))
 
         generated = output / "startup-generated.jar"
         jar(generated, classes["generated"], {**startup_manifest, "Name": "Generated", "Mixins": ["generated.mixins.json"]},
@@ -1207,6 +1219,40 @@ def main():
                                 "exit=%s output=%r" % (started.returncode, (started.stdout + started.stderr)[-300:]))
         else:
             skip("hyinit-path-latin1", "no en_US.ISO-8859-1 locale (localedef missing or failed)")
+
+        class_loader_urls = "com/hypixel/hytale/plugin/early/ClassLoaderUrls.class"
+        with zipfile.ZipFile(server) as server_zip:
+            early_supported = class_loader_urls in server_zip.namelist()
+        for name, early_plugin in (("path-exclamation-mark", False), ("path-exclamation-mark-early-plugin", True)):
+            if early_plugin and not early_supported:
+                result["phases"][name] = {"status": "not-run", "detail": "this Hytale cannot start from such a path"}
+                if wanted(name):
+                    print(name + ": not run - this Hytale cannot start from such a path", flush=True)
+                continue
+            version_code, version_text, code, text, marker = 0, "Hyinit ", None, "", None
+            if wanted(name):
+                runtime = output / name / "My Server!"
+                (runtime / "earlyplugins").mkdir(parents=True)
+                (runtime / "earlyplugins/startup.jar").write_bytes(old.read_bytes())
+                own_hyinit = runtime / ("earlyplugins/hyinit.jar" if early_plugin else "Hyinit.jar")
+                own_hyinit.write_bytes(hyinit.read_bytes())
+                link_or_copy(server, runtime / "HytaleServer.jar")
+                command = [java_home / "bin/java", "-Xmx512m", "-jar"]
+                if early_plugin:
+                    command += ["HytaleServer.jar"]
+                else:
+                    version_code, version_text = run(command + ["Hyinit.jar", "--version"], runtime,
+                                                     runtime / "version.log")
+                    command += ["Hyinit.jar", "--server-jar", "HytaleServer.jar"]
+                code, text = run(command + ["--accept-early-plugins", "--disable-sentry"], runtime,
+                                 runtime / "runtime.log")
+                started = runtime / "startup-result.txt"
+                marker = started.read_text().strip() if started.is_file() else None
+            warned = lines_with(text, "Hyinit/WARN", "java.util.logging was set up")
+            failed |= not check(name, version_code == 0 and version_text.startswith("Hyinit ") and code == 0
+                                and marker == "started" and not warned,
+                                "version exit=%s exit=%s marker=%s log manager warnings=%s"
+                                % (version_code, code, marker, warned))
 
         def start_server(name, early_plugin, extra_plugins=()):
             runtime = output / name

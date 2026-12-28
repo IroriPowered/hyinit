@@ -29,6 +29,7 @@ import cc.irori.hyinit.mixin.OptionalPatchCheck;
 import cc.irori.hyinit.shared.DiagnosticsStore;
 import cc.irori.hyinit.shared.SourceMetadata;
 import cc.irori.hyinit.util.LoaderUtil;
+import cc.irori.hyinit.util.UrlUtil;
 import com.google.gson.JsonParser;
 import com.llamalad7.mixinextras.MixinExtrasBootstrap;
 import com.llamalad7.mixinextras.service.MixinExtrasVersion;
@@ -38,9 +39,11 @@ import java.io.Reader;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.net.JarURLConnection;
+import java.lang.reflect.Method;
+import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -68,9 +71,19 @@ public final class Main {
     private static final HyinitLogger LOGGER = HyinitLogger.get();
 
     private static final String HYTALE_MAIN = "com.hypixel.hytale.Main";
+    private static final String HYTALE_SERVER = "com.hypixel.hytale.server.core.HytaleServer";
     private static final String FAIL_ON_CLASS_CONFLICTS = "hyinit.failOnClassConflicts";
 
-    static void main(String[] args) throws Exception {
+    static void main(String[] args) throws Throwable {
+        if (Main.class
+                .getProtectionDomain()
+                .getCodeSource()
+                .getLocation()
+                .toString()
+                .contains("!/")) {
+            relaunchWithEscapedUrl(args);
+            return;
+        }
         if (List.of(args).contains("--version")) {
             System.out.println("Hyinit " + version());
             System.out.println("Hytale " + locatedHytaleVersion(args));
@@ -103,6 +116,25 @@ public final class Main {
         } catch (ConfigCollector.StartupValidationException e) {
             stop(e);
         }
+    }
+
+    private static void relaunchWithEscapedUrl(String[] args) throws Throwable {
+        ClassLoader systemLoader = Main.class.getClassLoader();
+        ClassLoader parent = new ClassLoader(ClassLoader.getPlatformClassLoader()) {
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                if (name.equals(HyinitLogManager.class.getName())) {
+                    return systemLoader.loadClass(name);
+                }
+                throw new ClassNotFoundException(name);
+            }
+        };
+        URLClassLoader loader =
+                new URLClassLoader("Hyinit", new URL[] {UrlUtil.asUrl(UrlUtil.LOADER_CODE_SOURCE)}, parent);
+        Thread.currentThread().setContextClassLoader(loader);
+        Method main = loader.loadClass(Main.class.getName()).getDeclaredMethod("main", String[].class);
+        main.setAccessible(true);
+        MethodHandles.lookup().unreflect(main).invokeExact(args);
     }
 
     private static void stop(ConfigCollector.StartupValidationException e) {
@@ -315,6 +347,10 @@ public final class Main {
         } catch (Throwable t) {
             failure = t;
         }
+        if (isServerRunning(classLoader)) {
+            current.getUncaughtExceptionHandler().uncaughtException(current, failure);
+            return;
+        }
         String message = invalidMixinMessage(failure);
         if (message != null) {
             throw new ConfigCollector.StartupValidationException(message);
@@ -324,6 +360,21 @@ public final class Main {
         } finally {
             HyinitLogManager.finishLogging();
             System.exit(1);
+        }
+    }
+
+    private static boolean isServerRunning(HyinitClassLoader classLoader) {
+        if (!classLoader.isClassLoaded(HYTALE_SERVER)) {
+            return false;
+        }
+        try {
+            Class<?> serverClass = classLoader.loadClass(HYTALE_SERVER);
+            Object server = serverClass.getMethod("get").invoke(null);
+            return server != null
+                    && ((boolean) serverClass.getMethod("isBooted").invoke(server)
+                            || (boolean) serverClass.getMethod("isShuttingDown").invoke(server));
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return false;
         }
     }
 
@@ -350,10 +401,9 @@ public final class Main {
 
     private static Path jarOf(URL resource) {
         try {
-            return Paths.get(((JarURLConnection) resource.openConnection())
-                    .getJarFileURL()
-                    .toURI());
-        } catch (IOException | URISyntaxException | RuntimeException e) {
+            String location = resource.getPath();
+            return Paths.get(new URI(location.substring(0, location.lastIndexOf("!/"))));
+        } catch (URISyntaxException | RuntimeException e) {
             return null;
         }
     }

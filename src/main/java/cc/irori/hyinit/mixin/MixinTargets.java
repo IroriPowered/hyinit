@@ -5,12 +5,16 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.spongepowered.asm.mixin.Intrinsic;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.AccessorInfo;
 import org.spongepowered.asm.mixin.gen.Invoker;
@@ -27,8 +31,12 @@ public final class MixinTargets {
 
     private static final String MIXIN_DESC = Type.getDescriptor(Mixin.class);
     private static final String OVERWRITE_DESC = Type.getDescriptor(Overwrite.class);
+    private static final String UNIQUE_DESC = Type.getDescriptor(Unique.class);
+    private static final String INTRINSIC_DESC = Type.getDescriptor(Intrinsic.class);
     private static final String ACCESSOR_DESC = Type.getDescriptor(Accessor.class);
     private static final String INVOKER_DESC = Type.getDescriptor(Invoker.class);
+    private static final Set<String> HANDLED =
+            Set.of(UNIQUE_DESC, Type.getDescriptor(Shadow.class), ACCESSOR_DESC, INVOKER_DESC);
     private static final String DEFINITION_DESC = "Lcom/llamalad7/mixinextras/expression/Definition;";
     private static final String DEFINITIONS_DESC = "Lcom/llamalad7/mixinextras/expression/Definitions;";
 
@@ -81,36 +89,66 @@ public final class MixinTargets {
         return targets;
     }
 
-    public static List<Touch> touches(ClassNode mixin, List<MethodNode> targetMethods) {
+    public static List<Touch> touches(ClassNode mixin, String owner, List<MethodNode> targetMethods) {
         List<Touch> touches = new ArrayList<>();
         for (MethodNode method : mixin.methods) {
+            if (overwrites(mixin, method)) {
+                for (MethodNode target : targetMethods) {
+                    if (target.name.equals(method.name) && target.desc.equals(method.desc)) {
+                        touches.add(new Touch(OVERWRITE, target, null));
+                    }
+                }
+                continue;
+            }
             if (method.visibleAnnotations == null) {
                 continue;
             }
             for (AnnotationNode annotation : method.visibleAnnotations) {
-                if (OVERWRITE_DESC.equals(annotation.desc)) {
-                    for (MethodNode target : targetMethods) {
-                        if (target.name.equals(method.name) && target.desc.equals(method.desc)) {
-                            touches.add(new Touch(OVERWRITE, target, null));
-                        }
-                    }
-                    continue;
-                }
                 List<String> selectors = Annotations.getValue(annotation, "method");
-                if (selectors == null) {
+                List<AnnotationNode> descs = nested(Annotations.getValue(annotation, "target"));
+                if (selectors == null && descs.isEmpty()) {
                     continue;
                 }
                 String kind = simpleName(annotation.desc);
                 Site site = site(annotation);
-                List<ITargetSelector> parsed = parse(selectors);
+                List<ITargetSelector> parsed = selectors == null ? List.of() : parse(selectors);
                 for (MethodNode target : targetMethods) {
-                    if (matches(parsed, target)) {
+                    if (matches(parsed, target) || described(descs, owner, target)) {
                         touches.add(new Touch(kind, target, site));
                     }
                 }
             }
         }
         return touches;
+    }
+
+    private static boolean overwrites(ClassNode mixin, MethodNode method) {
+        if (method.name.startsWith("<") || (method.access & Opcodes.ACC_SYNTHETIC) != 0) {
+            return false;
+        }
+        boolean merged = annotations(mixin.invisibleAnnotations, mixin.visibleAnnotations).stream()
+                .noneMatch(annotation -> UNIQUE_DESC.equals(annotation.desc));
+        for (AnnotationNode annotation : annotations(method.invisibleAnnotations, method.visibleAnnotations)) {
+            if (OVERWRITE_DESC.equals(annotation.desc)) {
+                return true;
+            }
+            if (INTRINSIC_DESC.equals(annotation.desc)) {
+                merged &= Annotations.getValue(annotation, "displace", Boolean.FALSE);
+            } else if (HANDLED.contains(annotation.desc)
+                    || Annotations.getValue(annotation, "method") != null
+                    || !nested(Annotations.getValue(annotation, "target")).isEmpty()) {
+                merged = false;
+            }
+        }
+        return merged;
+    }
+
+    private static boolean described(List<AnnotationNode> descs, String owner, MethodNode target) {
+        Set<Reference> references = new LinkedHashSet<>();
+        for (AnnotationNode desc : descs) {
+            desc(desc, owner, false, references);
+        }
+        return references.contains(new Reference(owner, target.name, target.desc, false));
     }
 
     public static List<String> accessed(ClassNode mixin, String target) {
@@ -214,6 +252,13 @@ public final class MixinTargets {
                     for (AnnotationNode at : nested(Annotations.getValue(annotation, "at"))) {
                         at(at, references);
                     }
+                    for (AnnotationNode slice : nested(Annotations.getValue(annotation, "slice"))) {
+                        for (String end : List.of("from", "to")) {
+                            for (AnnotationNode at : nested(Annotations.getValue(slice, end))) {
+                                at(at, references);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -257,14 +302,14 @@ public final class MixinTargets {
                 if (target != null && !target.isEmpty()) {
                     member(target, false, references);
                 } else if (desc != null) {
-                    desc(desc, false, references);
+                    desc(desc, null, false, references);
                 }
             }
             case "FIELD" -> {
                 if (target != null && !target.isEmpty()) {
                     member(target, true, references);
                 } else if (desc != null) {
-                    desc(desc, true, references);
+                    desc(desc, null, true, references);
                 }
             }
             case "NEW" -> {
@@ -298,8 +343,9 @@ public final class MixinTargets {
         }
     }
 
-    private static void desc(AnnotationNode desc, boolean field, Set<Reference> references) {
-        Type owner = Annotations.getValue(desc, "owner");
+    private static void desc(AnnotationNode desc, String implicitOwner, boolean field, Set<Reference> references) {
+        Type specified = Annotations.getValue(desc, "owner", Type.VOID_TYPE);
+        String owner = specified.equals(Type.VOID_TYPE) ? implicitOwner : specified.getInternalName();
         String name = Annotations.getValue(desc, "value");
         if (owner == null || name == null) {
             return;
@@ -307,7 +353,7 @@ public final class MixinTargets {
         Type ret = Annotations.getValue(desc, "ret", Type.VOID_TYPE);
         List<Type> args = Annotations.getValue(desc, "args", List.of());
         String descriptor = field ? ret.getDescriptor() : Type.getMethodDescriptor(ret, args.toArray(Type[]::new));
-        references.add(new Reference(owner.getInternalName(), name, descriptor, field));
+        references.add(new Reference(owner, name, descriptor, field));
     }
 
     private static Site site(AnnotationNode annotation) {

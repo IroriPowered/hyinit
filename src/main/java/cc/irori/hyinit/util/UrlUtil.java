@@ -63,7 +63,7 @@ public final class UrlUtil {
 
     public static URL asUrl(Path path) {
         try {
-            return path.toUri().toURL();
+            return URI.create(path.toUri().toString().replace("!", "%21")).toURL();
         } catch (MalformedURLException e) {
             throw new RuntimeException(e);
         }

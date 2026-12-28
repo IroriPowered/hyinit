@@ -125,15 +125,15 @@ class CallCheckTest {
                 call("example/Child", "run", "()V"),
                 call("example/Child", "run", "()I"),
                 call("example/Child", "count", "()V"),
-                call("example/Child", "api", "()V"),
-                call("example/Child", "hashCode", "()I"),
+                new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "example/Child", "api", "()V", false),
+                new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "example/Child", "hashCode", "()I", false),
                 call("example/Target", "unique", "()V"),
                 call("example/Extension", "inherited", "()V"),
                 call("[Lexample/Target;", "clone", "()Ljava/lang/Object;"),
                 call("other/Lib", "gone", "()V"),
                 call("java/lang/String", "gone", "()V"),
                 call("mod/Plain", "gone", "()V"),
-                new FieldInsnNode(Opcodes.GETSTATIC, "example/Child", "count", "I"),
+                new FieldInsnNode(Opcodes.GETFIELD, "example/Child", "count", "I"),
                 new FieldInsnNode(Opcodes.GETSTATIC, "example/Child", "run", "I"),
                 new FieldInsnNode(Opcodes.GETSTATIC, "example/Target", "count", "J"),
                 new TypeInsnNode(Opcodes.NEW, "example/Removed"));
@@ -344,6 +344,121 @@ class CallCheckTest {
                             new CallCheck.Missing("mod.User", "example.Target", "addedOld()V", "use")),
                     Set.copyOf(CallCheck.analyze(jar, mod, on("0.8.0"), false).plugin()));
         }
+    }
+
+    @Test
+    void classesOfARemovedHytalePackageAreMissingUnlessTheJarShipsThePackage() throws IOException {
+        server = jar(root.resolve("package-server.jar"), classes(type("com/hypixel/hytale/Main", "java/lang/Object")));
+        String gone = "com/hypixel/hytale/builtin/gone/";
+        String shipped = "com/hypixel/hytale/shipped/";
+        ClassNode user = type("mod/User", gone + "Base");
+        method(
+                user,
+                "run",
+                call(gone + "Asset", "load", "()V"),
+                call(shipped + "Own", "load", "()V"),
+                call(shipped + "Other", "load", "()V"),
+                call("other/lib/Gone", "load", "()V"));
+        ClassNode mixin = mixin("mod/MixinMain", "com.hypixel.hytale.Main");
+        method(mixin, "handler", call(gone + "Asset", "load", "()V"));
+        Map<String, byte[]> entries = classes(user, mixin, type(shipped + "Own", "java/lang/Object"));
+        entries.put("manifest.json", "{\"Mixins\":[\"mod.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
+        entries.put(
+                "mod.mixins.json", "{\"package\":\"mod\",\"mixins\":[\"MixinMain\"]}".getBytes(StandardCharsets.UTF_8));
+        mod = jar(root.resolve("package-mod.jar"), entries);
+
+        assertEquals(
+                Set.of(
+                        new CallCheck.Missing("mod.User", "com.hypixel.hytale.builtin.gone.Base", null, "use"),
+                        new CallCheck.Missing("mod.User", "com.hypixel.hytale.builtin.gone.Asset", null, "use")),
+                scanPlugin("0.8.0"));
+        assertEquals(
+                Set.of(new CallCheck.Missing("mod.MixinMain", "com.hypixel.hytale.builtin.gone.Asset", null, "call")),
+                scan("0.8.0"));
+    }
+
+    private static void member(ClassNode owner, int access, String name) {
+        MethodNode method = new MethodNode(access | Opcodes.ACC_STATIC, name, "()V", null, null);
+        method.instructions.add(new InsnNode(Opcodes.RETURN));
+        method.maxLocals = 1;
+        owner.methods.add(method);
+    }
+
+    @Test
+    void membersTheUserMayNoLongerAccessAreReportedAsChanged() throws IOException {
+        ClassNode target = type("example/Target", "java/lang/Object");
+        target.fields.add(new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_FINAL, "inputs", "I", null, null));
+        target.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL, "constant", "I", null, null));
+        target.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "flipped", "I", null, null));
+        member(target, Opcodes.ACC_PRIVATE, "hidden");
+        member(target, 0, "packaged");
+        member(target, Opcodes.ACC_PROTECTED, "guarded");
+        member(target, Opcodes.ACC_PRIVATE, "opened");
+        member(target, Opcodes.ACC_PUBLIC, "open");
+        ClassNode closed = type("example/Closed", "java/lang/Object");
+        closed.access = 0;
+        member(closed, Opcodes.ACC_PUBLIC, "open");
+        server = jar(root.resolve("access-server.jar"), classes(target, closed));
+
+        AbstractInsnNode[] uses = {
+            new FieldInsnNode(Opcodes.GETFIELD, "example/Target", "inputs", "I"),
+            new FieldInsnNode(Opcodes.GETFIELD, "example/Target", "constant", "I"),
+            call("example/Target", "hidden", "()V"),
+            call("example/Target", "packaged", "()V"),
+            call("example/Target", "guarded", "()V"),
+            call("example/Target", "opened", "()V"),
+            call("example/Target", "open", "()V"),
+            call("example/Closed", "open", "()V")
+        };
+        ClassNode plain = type("mod/Plain", "java/lang/Object");
+        MethodNode run = method(plain, "run");
+        ClassNode child = type("mod/Child", "example/Target");
+        MethodNode childRun = method(child, "run");
+        ClassNode own = mixin("mod/MixinTarget", "example.Target");
+        MethodNode handler = method(own, "handler");
+        member(own, Opcodes.ACC_PUBLIC, "opened");
+        for (AbstractInsnNode use : uses) {
+            run.instructions.insert(use.clone(Map.of()));
+            childRun.instructions.insert(use.clone(Map.of()));
+            handler.instructions.insert(use.clone(Map.of()));
+        }
+        run.instructions.insert(new FieldInsnNode(Opcodes.PUTFIELD, "example/Target", "constant", "I"));
+        run.instructions.insert(new FieldInsnNode(Opcodes.GETFIELD, "example/Target", "flipped", "I"));
+        run.instructions.insert(new FieldInsnNode(Opcodes.GETSTATIC, "example/Target", "flipped", "I"));
+        ClassNode other = mixin("mod/MixinOther", "java.lang.Object");
+        method(other, "handler", call("example/Target", "hidden", "()V"));
+        Map<String, byte[]> entries = classes(plain, child, own, other);
+        entries.put("manifest.json", "{\"Mixins\":[\"mod.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
+        entries.put(
+                "mod.mixins.json",
+                "{\"package\":\"mod\",\"mixins\":[\"MixinTarget\",\"MixinOther\"]}".getBytes(StandardCharsets.UTF_8));
+        mod = jar(root.resolve("access-mod.jar"), entries);
+
+        assertEquals(
+                Set.of(
+                        new CallCheck.Missing("mod.Plain", "example.Target", "inputs:I", "use", "changed"),
+                        new CallCheck.Missing("mod.Plain", "example.Target", "constant:I", "use", "changed"),
+                        new CallCheck.Missing("mod.Plain", "example.Target", "flipped:I", "use", "changed"),
+                        new CallCheck.Missing("mod.Plain", "example.Target", "hidden()V", "use", "changed"),
+                        new CallCheck.Missing("mod.Plain", "example.Target", "packaged()V", "use", "changed"),
+                        new CallCheck.Missing("mod.Plain", "example.Target", "guarded()V", "use", "changed"),
+                        new CallCheck.Missing("mod.Plain", "example.Closed", "open()V", "use", "changed"),
+                        new CallCheck.Missing("mod.Child", "example.Target", "inputs:I", "use", "changed"),
+                        new CallCheck.Missing("mod.Child", "example.Target", "hidden()V", "use", "changed"),
+                        new CallCheck.Missing("mod.Child", "example.Target", "packaged()V", "use", "changed"),
+                        new CallCheck.Missing("mod.Child", "example.Closed", "open()V", "use", "changed")),
+                scanPlugin("0.8.0"));
+        assertEquals(
+                Set.of(new CallCheck.Missing("mod.MixinOther", "example.Target", "hidden()V", "call", "changed")),
+                scan("0.8.0"));
+        assertEquals(
+                "mod.jar uses 1 member(s) that Hytale 0.8.0 does not let it access. The first is"
+                        + " example.Target.inputs:I, used by mod.Plain. It fails when mod.Plain is used.",
+                Fingerprints.codeMessage(
+                        "mod.jar",
+                        List.of(new CallCheck.Missing("mod.Plain", "example.Target", "inputs:I", "use", "changed")),
+                        "0.8.0",
+                        null));
     }
 
     private static ClassNode iface(String name, String... interfaces) {

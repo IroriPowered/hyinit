@@ -8,11 +8,17 @@ import com.hypixel.hytale.server.core.plugin.JavaPluginInit;
 import com.hypixel.hytale.server.core.plugin.PluginBase;
 import com.hypixel.hytale.server.core.plugin.PluginClassLoader;
 import com.hypixel.hytale.server.core.plugin.PluginManager;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.ServiceLoader;
 import java.util.function.Supplier;
 import local.hyinit.ownership.shared.Access;
 import local.hyinit.ownership.shared.EarlyOptions;
@@ -29,6 +35,8 @@ public final class OwnershipProbe {
             else if (mode.equals("no-main")) sameSource(false, false);
             else if (mode.equals("different")) differentSource();
             else if (mode.equals("bundled-library")) bundledLibrary();
+            else if (mode.equals("resources")) resources(true);
+            else if (mode.equals("resources-no-main")) resources(false);
             else throw new AssertionError("Unknown mode " + mode);
             Files.writeString(Path.of("ownership-passed.txt"), mode);
             System.out.println("HYINIT_OWNERSHIP_PASS " + mode);
@@ -163,6 +171,60 @@ public final class OwnershipProbe {
                         "Distinct mod override was lost through loadLocalClass childFirst=" + childFirst);
             }
         }
+    }
+
+    private static void resources(boolean combined) throws Exception {
+        URL mod = Path.of(System.getProperty("local.hyinit.ownership.override")).toUri().toURL();
+        URL early = OwnershipProbe.class.getProtectionDomain().getCodeSource().getLocation();
+        PluginManager manager = new PluginManager();
+        String name = "ownership/resource.txt";
+        String shared = "local/hyinit/ownership/shared/resource.txt";
+        for (boolean childFirst : new boolean[] {true, false}) {
+            try (PluginClassLoader plugin = childFirst ? loader(manager, mod) : ordinaryLoader(manager, mod)) {
+                equal(read(plugin.getResource(name)), "mod", "Early plugin replaced the mod's resource");
+                equal(readAll(plugin, name), combined ? List.of("mod") : List.of("mod", "early"), "Mod resources");
+                equal(read(plugin.getResource("ownership/early-only.txt")), "early", "Early-only resource");
+                equal(read(plugin.getResource(shared)), "early", "Shared package resource");
+                equal(readAll(plugin, shared), List.of("early"), "Shared package resources");
+                equal(providers(Runnable.class.getName(), plugin),
+                        combined ? List.of("ModService") : List.of("ModService", "EarlyService"), "Service providers");
+                equal(providers(BundledService.class.getName(), plugin), List.of("ModBundled"),
+                        "Providers of a service that the mod bundles childFirst=" + childFirst);
+                equal(providers("com.google.gson.InstanceCreator", plugin),
+                        combined || childFirst ? List.of() : List.of("EarlyCreator"),
+                        "Providers of a bundled service that resolves to the server childFirst=" + childFirst);
+            }
+        }
+        if (combined) {
+            try (PluginClassLoader plugin = loader(manager, early)) {
+                equal(read(plugin.getResource(name)), "early", "Combined plugin lost its own resource");
+                equal(readAll(plugin, name), List.of("early"), "Combined plugin resources");
+            }
+        }
+    }
+
+    private static List<String> providers(String service, PluginClassLoader loader) throws Exception {
+        List<String> names = new ArrayList<>();
+        for (Object provider : ServiceLoader.load(loader.loadClass(service), loader)) {
+            names.add(provider.getClass().getSimpleName());
+        }
+        return names;
+    }
+
+    private static String read(URL resource) throws Exception {
+        try (InputStream in = resource.openStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static List<String> readAll(ClassLoader loader, String name) throws Exception {
+        List<String> contents = new ArrayList<>();
+        for (URL resource : Collections.list(loader.getResources(name))) contents.add(read(resource));
+        return contents;
+    }
+
+    private static void equal(Object actual, Object expected, String message) {
+        require(expected.equals(actual), message + ": expected " + expected + " but got " + actual);
     }
 
     private static void bundledLibrary() throws Exception {

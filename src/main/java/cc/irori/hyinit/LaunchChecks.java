@@ -198,6 +198,7 @@ final class LaunchChecks {
                     entry.put("class", missing.owner());
                     entry.put("member", missing.member());
                     entry.put("kind", missing.kind());
+                    entry.put("status", missing.status());
                     found.add(entry);
                 }
                 String message = Fingerprints.codeMessage(label, scanned, run.hytaleVersion(), run.report());
@@ -301,7 +302,7 @@ final class LaunchChecks {
                         missing.owner(),
                         missing.member(),
                         missing.kind(),
-                        "missing",
+                        missing.status(),
                         null));
             }
         } else {

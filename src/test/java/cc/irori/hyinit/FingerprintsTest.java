@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cc.irori.hyinit.mixin.MixinConditions;
+import cc.irori.hyinit.util.VersionRange;
 import com.google.gson.JsonParseException;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -26,18 +28,23 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.stream.IntStream;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.objectweb.asm.AnnotationVisitor;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 
 class FingerprintsTest {
 
@@ -237,9 +244,371 @@ class FingerprintsTest {
                                 "removed()V",
                                 "method",
                                 "missing",
+                                "0.8.0"),
+                        new Fingerprints.Change(
+                                "overload.jar",
+                                "example.MixinTarget",
+                                "example.Target",
+                                "install(I)V",
+                                "method",
+                                "unverified",
                                 "0.8.0")),
                 Fingerprints.check(server, "0.8.1", (invisible, visible) -> true, plugin)
                         .changes());
+    }
+
+    private static ClassNode target(MethodNode... methods) {
+        ClassNode target = new ClassNode();
+        target.version = Opcodes.V21;
+        target.access = Opcodes.ACC_PUBLIC;
+        target.name = "example/Target";
+        target.superName = "java/lang/Object";
+        target.methods.addAll(List.of(methods));
+        return target;
+    }
+
+    private static MethodNode body(String name, String desc, int constant) {
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, name, desc, null, null);
+        method.instructions.add(new LdcInsnNode(constant));
+        method.instructions.add(new InsnNode(Opcodes.POP));
+        method.instructions.add(new InsnNode(Opcodes.RETURN));
+        method.maxStack = 1;
+        method.maxLocals = 4;
+        return method;
+    }
+
+    private static ClassNode emptyMixin(String name) {
+        ClassNode mixin = new ClassNode();
+        mixin.version = Opcodes.V21;
+        mixin.access = Opcodes.ACC_PUBLIC;
+        mixin.name = name;
+        mixin.superName = "java/lang/Object";
+        mixin.visitAnnotation("Lorg/spongepowered/asm/mixin/Mixin;", false)
+                .visitArray("targets")
+                .visit(null, "example.Target");
+        return mixin;
+    }
+
+    private static AnnotationVisitor inject(ClassNode mixin, String name) {
+        MethodNode handler = new MethodNode(Opcodes.ACC_PRIVATE, name, "()V", null, null);
+        handler.instructions.add(new InsnNode(Opcodes.RETURN));
+        handler.maxLocals = 1;
+        mixin.methods.add(handler);
+        return handler.visitAnnotation("Lorg/spongepowered/asm/mixin/injection/Inject;", true);
+    }
+
+    private static Map<String, byte[]> mixinJar(String config, ClassNode... classes) {
+        Map<String, byte[]> entries = new TreeMap<>();
+        entries.put("manifest.json", "{\"Mixins\":[\"test.mixins.json\"]}".getBytes(StandardCharsets.UTF_8));
+        entries.put("test.mixins.json", config.getBytes(StandardCharsets.UTF_8));
+        for (ClassNode node : classes) {
+            entries.put(node.name + ".class", bytes(node));
+        }
+        return entries;
+    }
+
+    private static List<String> found(Path server, String version, Path mod) throws IOException {
+        return Fingerprints.check(server, version, MixinConditions.hytale(VersionRange.Version.parse(version)), mod)
+                .changes()
+                .stream()
+                .map(change -> change.mixin() + " " + change.member() + " " + change.kind() + " " + change.status())
+                .toList();
+    }
+
+    private Path server(String name, ClassNode... classes) throws IOException {
+        Map<String, byte[]> entries = new TreeMap<>();
+        for (ClassNode node : classes) {
+            entries.put(node.name + ".class", bytes(node));
+        }
+        return jar(root.resolve(name), entries);
+    }
+
+    @Test
+    void targetsThatTheBaselineDoesNotListAreUnverified() throws IOException {
+        Path older = server("older.jar", target(body("install", "()V", 1), body("later", "()V", 1)));
+        Path newer = server(
+                "newer.jar", target(body("install", "(I)V", 2), body("install", "()V", 1), body("later", "()V", 1)));
+        ClassNode mixin = emptyMixin("example/MixinTarget");
+        inject(mixin, "onInstall").visitArray("method").visit(null, "install");
+        inject(mixin, "onLater").visitArray("method").visit(null, "later");
+        mixin.methods
+                .getLast()
+                .visitAnnotation("Lcc/irori/hyinit/api/IfHytale;", false)
+                .visit("value", ">=0.9.0");
+        Path mod = jar(
+                root.resolve("unlisted.jar"),
+                mixinJar("{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}", mixin));
+        Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", older)));
+
+        assertEquals(List.of(), found(older, "0.8.0", mod));
+        assertEquals(List.of("example.MixinTarget install(I)V method unverified"), found(newer, "0.8.1", mod));
+        assertEquals(
+                List.of(
+                        "example.MixinTarget install(I)V method unverified",
+                        "example.MixinTarget later()V method unverified"),
+                found(newer, "0.9.0", mod));
+        assertEquals(
+                List.of("1 Mixin(s) of unlisted.jar have targets without fingerprints for Hytale 0.8.0."
+                        + " Check that they still behave."),
+                Fingerprints.messages(
+                        mod,
+                        Fingerprints.check(newer, "0.9.0", (invisible, visible) -> true, mod)
+                                .changes(),
+                        "0.8.0",
+                        "0.9.0",
+                        null));
+    }
+
+    private Path oldFingerprints(String name, String recorded, ClassNode mixin) throws IOException {
+        Map<String, byte[]> entries = mixinJar("{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}", mixin);
+        entries.put(
+                Fingerprints.ENTRY,
+                ("{\"format\":1,\"servers\":{\"0.8.0\":{\"mixins\":{\"example.MixinTarget\":[" + recorded
+                                + "]},\"methods\":{\"example.Target\":{\"run()V\":\""
+                                + Fingerprints.hash(target(body("run", "()V", 1)), "run()V") + "\"}},\"fields\":{}}}}")
+                        .getBytes(StandardCharsets.UTF_8));
+        return jar(root.resolve(name), entries);
+    }
+
+    @Test
+    void anExactBaselineDoesNotReportTargetsThatOlderHyinitDidNotRecord() throws IOException {
+        ClassNode mixin = emptyMixin("example/MixinTarget");
+        inject(mixin, "onRun").visitArray("method").visit(null, "run");
+        Path server = server("exact.jar", target(body("run", "()V", 1)));
+        Path newer = server("exact-newer.jar", target(body("run", "()V", 1)));
+        Path mod = oldFingerprints("exact-mod.jar", "", mixin);
+        assertEquals(List.of(), found(server, "0.8.0", mod));
+        assertEquals(List.of("example.MixinTarget run()V method unverified"), found(newer, "0.8.1", mod));
+        Path edited = server("exact-edited.jar", target(body("run", "()V", 2)));
+        Path recorded = oldFingerprints("exact-recorded.jar", "\"example.Target.run()V\"", mixin);
+        assertEquals(List.of("example.MixinTarget run()V method changed"), found(edited, "0.8.0", recorded));
+    }
+
+    private static final String AT = "Lorg/spongepowered/asm/mixin/injection/At;";
+    private static final String DESC = "Lorg/spongepowered/asm/mixin/injection/Desc;";
+
+    @Test
+    void descTargetsAreFingerprinted() throws IOException {
+        ClassNode mixin = emptyMixin("example/MixinTarget");
+        var targets = inject(mixin, "onRun").visitArray("target");
+        var implicit = targets.visitAnnotation(null, DESC);
+        implicit.visit("value", "run");
+        implicit.visitArray("args").visit(null, Type.INT_TYPE);
+        var other = targets.visitAnnotation(null, DESC);
+        other.visit("owner", Type.getObjectType("example/Other"));
+        other.visit("value", "run");
+        Path older = server("desc-older.jar", target(body("run", "()V", 1), body("run", "(I)V", 1)));
+        Path newer = server("desc-newer.jar", target(body("run", "()V", 2), body("run", "(I)V", 2)));
+        Path mod = jar(
+                root.resolve("desc.jar"), mixinJar("{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}", mixin));
+        Path old = oldFingerprints("desc-old.jar", "", mixin);
+        Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", older)));
+
+        assertEquals(List.of(), found(older, "0.8.0", mod));
+        assertEquals(List.of("example.MixinTarget run(I)V method changed"), found(newer, "0.8.1", mod));
+        assertEquals(List.of(), found(older, "0.8.0", old));
+        assertEquals(List.of("example.MixinTarget run(I)V method unverified"), found(newer, "0.8.1", old));
+    }
+
+    @Test
+    void overwritesWithoutTheAnnotationAreFingerprinted() throws IOException {
+        ClassNode mixin = emptyMixin("example/MixinTarget");
+        mixin.methods.add(body("run", "()V", 5));
+        mixin.methods.add(body("helper", "()V", 5));
+        mixin.methods.add(body("unique", "()V", 5));
+        mixin.methods.getLast().visitAnnotation("Lorg/spongepowered/asm/mixin/Unique;", true);
+        mixin.methods.add(body("shadow", "()V", 5));
+        mixin.methods.getLast().visitAnnotation("Lorg/spongepowered/asm/mixin/Shadow;", true);
+        mixin.methods.add(body("kept", "()V", 5));
+        mixin.methods.getLast().visitAnnotation("Lorg/spongepowered/asm/mixin/Intrinsic;", false);
+        mixin.methods.add(body("displaced", "()V", 5));
+        mixin.methods
+                .getLast()
+                .visitAnnotation("Lorg/spongepowered/asm/mixin/Intrinsic;", false)
+                .visit("displace", true);
+        mixin.methods.add(body("lambda$run$0", "()V", 5));
+        mixin.methods.getLast().access |= Opcodes.ACC_SYNTHETIC;
+        inject(mixin, "handler").visitArray("method").visit(null, "injected");
+        List<String> names =
+                List.of("run", "unique", "shadow", "kept", "displaced", "lambda$run$0", "handler", "injected");
+        ClassNode before =
+                target(names.stream().map(name -> body(name, "()V", 1)).toArray(MethodNode[]::new));
+        ClassNode after =
+                target(names.stream().map(name -> body(name, "()V", 2)).toArray(MethodNode[]::new));
+        Path older = server("overwrite-older.jar", before);
+        Path newer = server("overwrite-newer.jar", after);
+        Path mod = jar(
+                root.resolve("overwrite.jar"),
+                mixinJar("{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}", mixin));
+        Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", older)));
+
+        assertEquals(List.of(), found(older, "0.8.0", mod));
+        assertEquals(
+                List.of(
+                        "example.MixinTarget displaced()V method changed",
+                        "example.MixinTarget injected()V method changed",
+                        "example.MixinTarget run()V method changed"),
+                found(newer, "0.8.1", mod));
+    }
+
+    @Test
+    void slicePointsAreFingerprinted() throws IOException {
+        ClassNode mixin = emptyMixin("example/MixinTarget");
+        var inject = inject(mixin, "onRun");
+        inject.visitArray("method").visit(null, "run");
+        var slice = inject.visitArray("slice").visitAnnotation(null, "Lorg/spongepowered/asm/mixin/injection/Slice;");
+        var from = slice.visitAnnotation("from", AT);
+        from.visit("value", "INVOKE");
+        from.visit("target", "Lcom/hypixel/hytale/Callee;start()V");
+        var to = slice.visitAnnotation("to", AT);
+        to.visit("value", "INVOKE");
+        to.visit("target", "Lcom/hypixel/hytale/Callee;hashCode()I");
+        ClassNode before = target(body("start", "()V", 1));
+        before.name = "com/hypixel/hytale/Callee";
+        ClassNode after = target(body("start", "()V", 2));
+        after.name = before.name;
+        ClassNode without = target();
+        without.name = before.name;
+        ClassNode run = target(body("run", "()V", 1));
+        Path older = server("slice-older.jar", run, before);
+        Path newer = server("slice-newer.jar", run, after);
+        Path mod = jar(
+                root.resolve("slice.jar"), mixinJar("{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}", mixin));
+        Path old = oldFingerprints("slice-old.jar", "\"example.Target.run()V\"", mixin);
+        Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", older)));
+
+        assertEquals(List.of(), found(older, "0.8.0", mod));
+        assertEquals(List.of("example.MixinTarget start()V at changed"), found(newer, "0.8.1", mod));
+        assertEquals(List.of(), found(older, "0.8.0", old));
+        assertEquals(List.of("example.MixinTarget start()V at unverified"), found(newer, "0.8.1", old));
+        assertEquals(
+                List.of("example.MixinTarget start()V at unverified"),
+                found(server("slice-member-gone.jar", run, without), "0.8.1", old));
+        assertEquals(
+                List.of("example.MixinTarget hashCode()I at unverified", "example.MixinTarget start()V at unverified"),
+                found(server("slice-class-gone.jar", run), "0.8.1", old));
+
+        Path early = jar(
+                root.resolve("slice-early.jar"),
+                mixinJar("{\"package\":\"example\",\"mixins\":[\"MixinTarget\"]}", mixin));
+        Path withoutStart = server("slice-early-server.jar", run, without);
+        Fingerprints.write(early, List.of(new Fingerprints.Server("0.8.0", withoutStart)));
+        assertEquals(List.of(), found(withoutStart, "0.8.0", early));
+        assertEquals(List.of("example.MixinTarget start()V at changed"), found(newer, "0.8.1", early));
+    }
+
+    private static ClassNode configPlugin(String name, int... instructions) {
+        return configPlugin(
+                name, IntStream.of(instructions).mapToObj(InsnNode::new).toArray(AbstractInsnNode[]::new));
+    }
+
+    private static ClassNode configPlugin(String name, AbstractInsnNode... instructions) {
+        ClassNode plugin = new ClassNode();
+        plugin.version = Opcodes.V21;
+        plugin.access = Opcodes.ACC_PUBLIC;
+        plugin.name = name;
+        plugin.superName = "java/lang/Object";
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "getMixins", "()Ljava/util/List;", null, null);
+        for (AbstractInsnNode instruction : instructions) {
+            method.instructions.add(instruction);
+        }
+        method.maxStack = 3;
+        method.maxLocals = 1;
+        plugin.methods.add(method);
+        return plugin;
+    }
+
+    @Test
+    void mixinsThatOnlyTheConfigPluginAddsAreUnverifiedUntilRecorded() throws IOException {
+        ClassNode late = emptyMixin("example/mixin/sub/MixinLate");
+        inject(late, "onRun").visitArray("method").visit(null, "run");
+        ClassNode client = emptyMixin("example/mixin/MixinClient");
+        ClassNode outside = emptyMixin("example/other/MixinOutside");
+        ClassNode helper = target();
+        helper.name = "example/mixin/Helper";
+        ClassNode adds =
+                configPlugin("example/Adds", Opcodes.ICONST_0, Opcodes.POP, Opcodes.ACONST_NULL, Opcodes.ARETURN);
+        ClassNode nothing = configPlugin("example/Nothing", Opcodes.ACONST_NULL, Opcodes.ARETURN);
+        Path older = server("late-older.jar", target(body("run", "()V", 1)));
+        Path newer = server("late-newer.jar", target(body("run", "()V", 2)));
+        String config = "{\"package\":\"example.mixin\",\"plugin\":\"example.%s\",\"client\":[\"MixinClient\"]}";
+        byte[] fingerprints = ("{\"format\":1,\"servers\":{\"0.8.0\":{\"mixins\":{},\"methods\":{},\"fields\":{}}}}")
+                .getBytes(StandardCharsets.UTF_8);
+
+        Map<String, byte[]> entries = mixinJar(config.formatted("Adds"), late, client, outside, helper, adds, nothing);
+        entries.put(Fingerprints.ENTRY, fingerprints);
+        Path mod = jar(root.resolve("late.jar"), entries);
+        assertEquals(List.of("example.mixin.sub.MixinLate null method unverified"), found(newer, "0.8.1", mod));
+        assertEquals(List.of(), found(older, "0.8.0", mod));
+        Fingerprints.write(mod, List.of(new Fingerprints.Server("0.8.0", older)));
+        assertEquals(List.of(), found(older, "0.8.0", mod));
+        assertEquals(List.of("example.mixin.sub.MixinLate run()V method changed"), found(newer, "0.8.1", mod));
+
+        entries = mixinJar(config.formatted("Nothing"), late, client, outside, helper, adds, nothing);
+        entries.put(Fingerprints.ENTRY, fingerprints);
+        assertEquals(List.of(), found(newer, "0.8.1", jar(root.resolve("unused.jar"), entries)));
+    }
+
+    private static MethodInsnNode list(String owner, String name, String desc) {
+        return new MethodInsnNode(Opcodes.INVOKESTATIC, owner, name, desc, owner.equals("java/util/List"));
+    }
+
+    private static AbstractInsnNode[] newList(AbstractInsnNode... rest) {
+        List<AbstractInsnNode> code = new ArrayList<>(List.of(
+                new TypeInsnNode(Opcodes.NEW, "java/util/ArrayList"),
+                new InsnNode(Opcodes.DUP),
+                new MethodInsnNode(Opcodes.INVOKESPECIAL, "java/util/ArrayList", "<init>", "()V", false)));
+        code.addAll(List.of(rest));
+        code.add(new InsnNode(Opcodes.ARETURN));
+        return code.toArray(AbstractInsnNode[]::new);
+    }
+
+    @Test
+    void aConfigPluginThatReturnsAnEmptyListAddsNoMixins() throws IOException {
+        ClassNode unused = emptyMixin("example/mixin/MixinUnused");
+        inject(unused, "onRun").visitArray("method").visit(null, "run");
+        Path newer = server("empty-newer.jar", target(body("run", "()V", 2)));
+        InsnNode end = new InsnNode(Opcodes.ARETURN);
+        Map<String, AbstractInsnNode[]> plugins = new TreeMap<>(Map.of(
+                "adds-element",
+                new AbstractInsnNode[] {
+                    new LdcInsnNode("MixinUnused"),
+                    list("java/util/List", "of", "(Ljava/lang/Object;)Ljava/util/List;"),
+                    end.clone(Map.of())
+                },
+                "adds-helper",
+                new AbstractInsnNode[] {list("example/Helper", "of", "()Ljava/util/List;"), end.clone(Map.of())},
+                "adds-later",
+                newList(
+                        new InsnNode(Opcodes.DUP),
+                        new LdcInsnNode("MixinUnused"),
+                        new MethodInsnNode(
+                                Opcodes.INVOKEVIRTUAL, "java/util/ArrayList", "add", "(Ljava/lang/Object;)Z", false),
+                        new InsnNode(Opcodes.POP)),
+                "empty-collections",
+                new AbstractInsnNode[] {
+                    list("java/util/Collections", "emptyList", "()Ljava/util/List;"), end.clone(Map.of())
+                },
+                "empty-new",
+                newList(),
+                "empty-of",
+                new AbstractInsnNode[] {list("java/util/List", "of", "()Ljava/util/List;"), end.clone(Map.of())}));
+        List<String> adding = new ArrayList<>();
+        for (Map.Entry<String, AbstractInsnNode[]> plugin : plugins.entrySet()) {
+            Map<String, byte[]> entries = mixinJar(
+                    "{\"package\":\"example.mixin\",\"plugin\":\"example.Plugin\"}",
+                    unused,
+                    configPlugin("example/Plugin", plugin.getValue()));
+            entries.put(
+                    Fingerprints.ENTRY,
+                    "{\"format\":1,\"servers\":{\"0.8.0\":{\"mixins\":{},\"methods\":{},\"fields\":{}}}}"
+                            .getBytes(StandardCharsets.UTF_8));
+            if (!found(newer, "0.8.1", jar(root.resolve(plugin.getKey() + ".jar"), entries))
+                    .isEmpty()) {
+                adding.add(plugin.getKey());
+            }
+        }
+        assertEquals(List.of("adds-element", "adds-helper", "adds-later"), adding);
     }
 
     @Test

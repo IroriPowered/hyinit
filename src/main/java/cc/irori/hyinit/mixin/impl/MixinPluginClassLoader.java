@@ -10,12 +10,18 @@ import com.hypixel.hytale.common.plugin.PluginIdentifier;
 import com.hypixel.hytale.server.core.plugin.PluginClassLoader;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.io.UncheckedIOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -32,6 +38,9 @@ public class MixinPluginClassLoader extends URLClassLoader {
 
     @Unique
     private static final String hyinit$BUILTIN_LOADER_NAME = "BuiltinPlugin";
+
+    @Unique
+    private static final String hyinit$SERVICES = "META-INF/services/";
 
     @ModifyArg(
             method =
@@ -140,7 +149,10 @@ public class MixinPluginClassLoader extends URLClassLoader {
         if (name.equalsIgnoreCase("manifest.json")) {
             return null;
         }
-        return original.call(instance, name);
+        URL resource = original.call(instance, name);
+        if (resource == null) return null;
+        URL local = super.findResource(name);
+        return local != null && hyinit$earlyPluginMetadata(resource, name) != null ? local : resource;
     }
 
     @WrapOperation(
@@ -150,10 +162,67 @@ public class MixinPluginClassLoader extends URLClassLoader {
                             value = "INVOKE",
                             target = "Ljava/lang/ClassLoader;getResources(Ljava/lang/String;)Ljava/util/Enumeration;"))
     private Enumeration<URL> hyinit$blockLoadingManifestResources(
-            ClassLoader instance, String name, Operation<Enumeration<URL>> original) {
+            ClassLoader instance,
+            String name,
+            Operation<Enumeration<URL>> original,
+            @Share("earlyResources") LocalRef<List<URL>> earlyResources) {
         if (name.equalsIgnoreCase("manifest.json")) {
             return Collections.emptyEnumeration();
         }
-        return original.call(instance, name);
+        boolean ownService = hyinit$isOwnService(name);
+        List<URL> server = new ArrayList<>();
+        List<URL> early = new ArrayList<>();
+        Enumeration<URL> resources = original.call(instance, name);
+        while (resources.hasMoreElements()) {
+            URL resource = resources.nextElement();
+            SourceMetadata metadata = hyinit$earlyPluginMetadata(resource, name);
+            if (metadata == null) {
+                server.add(resource);
+            } else if (!ownService && (!metadata.hasMainClass() || metadata.sharesClass(name.replace('/', '.')))) {
+                early.add(resource);
+            }
+        }
+        earlyResources.set(early);
+        return Collections.enumeration(server);
+    }
+
+    @Inject(
+            method = "getResources",
+            at =
+                    @At(
+                            value = "INVOKE",
+                            target =
+                                    "Lcom/hypixel/hytale/server/core/plugin/PluginManager;getBridgeClassLoader()Lcom/hypixel/hytale/server/core/plugin/PluginManager$PluginBridgeClassLoader;"),
+            require = 1)
+    private void hyinit$addEarlyPluginResources(
+            String name,
+            CallbackInfoReturnable<Enumeration<URL>> cir,
+            @Local ObjectArrayList<URL> results,
+            @Share("earlyResources") LocalRef<List<URL>> earlyResources) {
+        List<URL> early = earlyResources.get();
+        if (early != null) results.addAll(early);
+    }
+
+    @Unique
+    private boolean hyinit$isOwnService(String name) {
+        if (!name.startsWith(hyinit$SERVICES)) return false;
+        String service = name.substring(hyinit$SERVICES.length());
+        if (super.findResource(LoaderUtil.getClassFileName(service)) == null) return false;
+        try {
+            return loadClass(service).getClassLoader() == (Object) this;
+        } catch (ClassNotFoundException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    @Unique
+    private static SourceMetadata hyinit$earlyPluginMetadata(URL resource, String name) {
+        try {
+            SourceMetadata metadata =
+                    SourceMetaStore.get(LoaderUtil.normalizeExistingPath(UrlUtil.getCodeSource(resource, name)));
+            return metadata != null && metadata.isEarlyPlugin() ? metadata : null;
+        } catch (UrlConversionException | RuntimeException ignored) {
+            return null;
+        }
     }
 }

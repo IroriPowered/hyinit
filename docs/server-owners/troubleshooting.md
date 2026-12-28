@@ -88,11 +88,13 @@ For an invalid range or ID, `@UnlessPlugin` keeps the element and the message sa
 | Message | Cause and fix |
 | --- | --- |
 | `Hytale changed <n> method(s) that <jar> was built against, compared with its fingerprints for Hytale <version>. Check that its Mixins still behave.` | Test or update the JAR. Changed fields read `<n> field(s)` or add `and <n> field(s)`. `--report` lists the changed members. |
-| `<n> Mixin(s) of <jar> have no fingerprints for Hytale <version>. Check that they still behave.` | Ask for a build with fingerprints for these Mixins. |
+| `<n> Mixin(s) of <jar> have targets without fingerprints for Hytale <version>. Check that they still behave.` | Test the JAR or ask for a build with fingerprints for this Hytale version. `--report` lists the Mixins and targets. |
 | `<jar> has no fingerprints for Hytale <version> or older. Its Mixins are not compared.` | Ask for a build for this Hytale version. |
 | `Mixins of <jar> use <n> member(s) that Hytale <version> does not have: <class>.<member>. They fail when that code runs.` | Update the JAR for this Hytale version. |
+| `Mixins of <jar> use <n> member(s) that Hytale <version> does not let them access: <class>.<member>. They fail when that code runs.` | Update the JAR for this Hytale version. |
 | `Mixins of <jar> shadow <n> member(s) that Hytale <version> does not have: <class>.<member>. Mixin cannot apply them.` | Update the JAR to fix the missing `@Shadow`. |
 | `<jar> uses <n> member(s) that Hytale <version> does not have. The first is <class>.<member>, used by <class>. It fails when <class> is used.` | Update the plugin. The code throws `NoSuchMethodError`, `NoSuchFieldError` or `NoClassDefFoundError` when it runs. |
+| `<jar> uses <n> member(s) that Hytale <version> does not let it access. The first is <class>.<member>, used by <class>. It fails when <class> is used.` | Update the plugin. The code throws `IllegalAccessError` or `IncompatibleClassChangeError` when it runs. |
 | `<jar> does not implement <n> method(s) that Hytale <version> requires. The first is <class>.<member>, missing in <class>. It fails when <class> is used.` | Update the plugin. `AbstractMethodError` on a world thread crashes the world. |
 
 ## Check Mixins

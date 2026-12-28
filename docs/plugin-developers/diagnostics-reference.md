@@ -116,7 +116,7 @@ Includes JARs with [`HyinitChangedTargets`](/mod/hyinit/conditions-and-manifest-
 | `jar` | String | JAR filename |
 | `mixin` | String | Mixin class using the member |
 | `class` | String | Hytale class of the member |
-| `member` | String | `name(descriptor)` or `name:descriptor`, or `null` for `unverified` or a missing class |
+| `member` | String | `name(descriptor)` or `name:descriptor`, or `null` for a missing class or a Mixin absent from the baseline |
 | `kind` | String | `method`, `field`, `at` for [`@At` targets](/mod/hyinit/conditions-and-manifest-reference#changed-hytale-methods), `call` for used members or `shadow` for `@Shadow` |
 | `status` | String | `changed`, `missing` or `unverified` |
 | `baseline` | String | Compared baseline Hytale version, or `null` for `call` and `shadow` |
@@ -221,6 +221,6 @@ With `--check-mods`:
 | --- | --- |
 | `check.mods.jars` | Checked JAR paths relative to the working directory |
 | `check.mods.warnings` | Warnings as logged |
-| `check.mods.findings` | Per finding: `jar`, `user`, `class`, `member` and `kind` |
+| `check.mods.findings` | Per finding: `jar`, `user`, `class`, `member`, `kind` and `status` |
 
-`user` names the class using the member. `kind` is `use` for a missing Hytale member or `implement` for an unimplemented abstract method. For both, `class` and `member` name the Hytale member as in [changed targets](#changed-targets). An unlogged `override` finding names a method of the plugin class `class` with the same name as the missing method and another descriptor, likely the previous signature.
+`user` names the class using the member. `status` is `changed` for a member that exists but is no longer accessible, else `missing`. `kind` is `use` for a missing or inaccessible Hytale member or `implement` for an unimplemented abstract method. For both, `class` and `member` name the Hytale member as in [changed targets](#changed-targets). An unlogged `override` finding names a method of the plugin class `class` with the same name as the missing method and another descriptor, likely the previous signature.

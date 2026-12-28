@@ -32,18 +32,36 @@ def main():
             jar.writestr("ownership.mixins.json", json.dumps({"required": True, "minVersion": "0.8",
                 "compatibilityLevel": "JAVA_21", "package": "local.hyinit.ownership.mixin",
                 "mixins": ["MixinMain", "MixinTarget"], "injectors": {"defaultRequire": 1}}))
+            jar.writestr("ownership/resource.txt", "early")
+            jar.writestr("ownership/early-only.txt", "early")
+            jar.writestr("local/hyinit/ownership/shared/resource.txt", "early")
+            jar.writestr("META-INF/services/java.lang.Runnable", "local.hyinit.ownership.EarlyService\n")
+            jar.writestr("META-INF/services/local.hyinit.ownership.BundledService", "local.hyinit.ownership.EarlyBundled\n")
+            jar.writestr("META-INF/services/com.google.gson.InstanceCreator", "local.hyinit.ownership.EarlyCreator\n")
         override_source = output / "override-source/Override.java"
         override_source.parent.mkdir()
         override_source.write_text('package local.hyinit.ownership.shared; public final class Override { public static String value() { return "mod"; } }')
+        mod_service = override_source.parent / "ModService.java"
+        mod_service.write_text('package local.hyinit.ownership.mod; public final class ModService implements Runnable { public void run() {} }')
+        mod_bundled = override_source.parent / "ModBundled.java"
+        mod_bundled.write_text('package local.hyinit.ownership.mod; public final class ModBundled implements local.hyinit.ownership.BundledService {}')
+        bundled_service = override_source.parent / "BundledService.java"
+        bundled_service.write_text('package local.hyinit.ownership; public interface BundledService {}')
+        bundled_creator = override_source.parent / "InstanceCreator.java"
+        bundled_creator.write_text('package com.google.gson; public interface InstanceCreator<T> { T createInstance(java.lang.reflect.Type type); }')
         override_classes = output / "override-classes"
         override_classes.mkdir()
-        code, text = run([java_home / "bin/javac", "--release", "25", "-proc:none", "-d", override_classes, override_source],
+        code, text = run([java_home / "bin/javac", "--release", "25", "-proc:none", "-d", override_classes, override_source, mod_service,
+                          mod_bundled, bundled_service, bundled_creator],
                          output, output / "override-compile.log")
         if code: raise RuntimeError(text[-10000:])
         override_jar = output / "override-mod.jar"
         with zipfile.ZipFile(override_jar, "w") as jar:
             for path in override_classes.rglob("*.class"):
                 jar.write(path, path.relative_to(override_classes).as_posix())
+            jar.writestr("ownership/resource.txt", "mod")
+            jar.writestr("META-INF/services/java.lang.Runnable", "local.hyinit.ownership.mod.ModService\n")
+            jar.writestr("META-INF/services/local.hyinit.ownership.BundledService", "local.hyinit.ownership.mod.ModBundled\n")
         library_source = output / "library-source/Strings.java"
         library_source.parent.mkdir()
         library_source.write_text('package com.google.common.base; public final class Strings { public static String marker() { return "plugin"; } }')
@@ -64,7 +82,7 @@ def main():
         with zipfile.ZipFile(consumer_jar, "w") as jar:
             jar.writestr("manifest.json", json.dumps({"Group": "LocalVerification", "Name": "Consumer", "Version": "1.0.0"}))
         failed = False
-        for mode in ("same", "different", "bundled-library", "absent", "invalid-package", "no-main"):
+        for mode in ("same", "different", "bundled-library", "absent", "invalid-package", "no-main", "resources", "resources-no-main"):
             runtime = output / mode
             plugins = runtime / "earlyplugins"
             plugins.mkdir(parents=True)
@@ -75,7 +93,7 @@ def main():
                         manifest = json.loads(data)
                         if mode == "absent": manifest.pop("HyinitSharedPackages")
                         elif mode == "invalid-package": manifest["HyinitSharedPackages"] = ["local.hyinit.ownership.shared", "other.*"]
-                        elif mode == "no-main": manifest.pop("Main")
+                        elif mode in ("no-main", "resources-no-main"): manifest.pop("Main")
                         data = json.dumps(manifest).encode()
                     copied.writestr(name, data)
             code, text = run([java_home / "bin/java", "-Xmx512m", "-Xverify:all", "-XX:ActiveProcessorCount=2",

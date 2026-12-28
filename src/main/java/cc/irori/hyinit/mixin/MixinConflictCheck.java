@@ -90,7 +90,8 @@ public final class MixinConflictCheck implements IExtension {
         Map<MethodNode, List<Change>> changes = new LinkedHashMap<>();
         for (IMixinInfo mixin : applied) {
             String source = sources.get(mixin.getClassName());
-            for (MixinTargets.Touch touch : MixinTargets.touches(mixin.getClassNode(0), methods)) {
+            for (MixinTargets.Touch touch :
+                    MixinTargets.touches(mixin.getClassNode(0), className.replace('.', '/'), methods)) {
                 changes.computeIfAbsent(touch.target(), key -> new ArrayList<>())
                         .add(new Change(source, touch));
             }
